@@ -803,7 +803,7 @@ function songsSheet(){
   const l=list('song');
   sheet(`<div class="stack"><div class="row"><h2 class="grow">Songs</h2><button data-act="shut">Close</button></div><div class="row"><button class="pri grow" data-act="newsong">New song</button><button data-act="exsong">Open the example song</button></div>
   ${l.map(s=>`<div class="song"><button class="open" data-act="opensong" data-id="${esc(s.id)}">${esc(s.title)||'Untitled song'}${s.id===song.id?' (open)':''}<span>${pretty(kv(s.key))}${s.tuning?', '+esc(tuneName(s.tuning)):''}, ${s.sections.map(x=>esc(x.name)||'Untitled').join(', ')}${recsOf(s.id).length?`, ${recsOf(s.id).length} recording${recsOf(s.id).length>1?"s":""}`:""}</span></button>${recsOf(s.id).length?`<button data-act="hearsong" data-id="${esc(s.id)}">Hear it</button>`:""}<button data-act="dupsong" data-id="${esc(s.id)}">Copy</button><button class="warn" data-act="delsong" data-id="${esc(s.id)}">Delete</button></div>`).join('')||'<p>No saved songs yet. A song saves itself as soon as you change it.</p>'}
-  <div class="row">${dl?'<button data-act="backup">Back up everything</button>':''}<button data-act="restorepick">Restore a backup</button></div><p class="sm">Backups hold songs, voicings, progressions and recordings.${SOLO?` ${backNote()} Version ${esc(SOLO.v)}.`:''}</p></div>`);
+  <div class="row">${dl?'<button data-act="backup">Back up everything</button>':''}<button data-act="restorepick">Restore a backup</button>${SOLO?'<button data-act="usage">How I use it</button>':''}</div><p class="sm">Backups hold songs, voicings, progressions and recordings.${SOLO?` ${backNote()} Version ${esc(SOLO.v)}.`:''}</p></div>`);
 }
 const NAMES=['Intro','Verse','Pre-chorus','Chorus','Bridge','Solo','Interlude','Closing','Section A','Section B','Section C'];
 function secSheet(){ const s=sec(), i=prefs.sec, n=song.sections.length;
@@ -812,7 +812,7 @@ function secSheet(){ const s=sec(), i=prefs.sec, n=song.sections.length;
   <div class="row"><select id="dupkey" aria-label="Key for the copy">${keyOpts({root:cleanKey(spellInKey(pc(secKey(s).root)+2,C0),secKey(s).mode),mode:secKey(s).mode})}</select><button class="rose" data-act="secdup" data-m="key" ${s.chords.length?'':'disabled'}>Copy in this key</button></div></div>
   <div class="row"><button data-act="secmove" data-d="-1" ${i?'':'disabled'}>Move earlier</button><button data-act="secmove" data-d="1" ${i<n-1?'':'disabled'}>Move later</button></div>
   <div class="row"><button data-act="secsaveprog" ${s.chords.length?'':'disabled'}>Save chords as a progression</button><button class="warn" data-act="secdel" ${n>1?'':'disabled'}>Delete section</button></div></div>`) }
-let toastT; function toast(msg,label,fn){ const t=$('toast'); t.textContent=msg+' '; if(label){ const b=document.createElement('button'); b.textContent=label; b.onclick=()=>{t.hidden=true;fn()}; t.append(b) } ((document.querySelector('dialog[open]'))||document.body).append(t); t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,label?9000:3500) }
+let toastT; function toast(msg,label,fn){ const t=$('toast'); t.textContent=msg+' '; if(label){ const b=document.createElement('button'); b.textContent=label; b.onclick=()=>{t.hidden=true;if(label==='Undo') undid();fn()}; t.append(b) } ((document.querySelector('dialog[open]'))||document.body).append(t); t.hidden=false; clearTimeout(toastT); toastT=setTimeout(()=>t.hidden=true,label?9000:3500) }
 for(const d of [$('editor'),$('sheet')]) d.addEventListener('close',()=>document.body.append($('toast')));
 let dl=null; if(!SOLO) Promise.resolve(window.claude?.use('downloads')).then(d=>dl=d||null).catch(()=>{});
 // Without Claude, hand files to the share sheet (Save to Files on iPad), or download them on a computer
@@ -848,7 +848,7 @@ function dupSection(how,key){
   shut(); stop(); commit(()=>{ song.sections.splice(prefs.sec+1,0,s); prefs.sec++ },{quiet:1,label:how==='key'?'in '+pretty(kv(key)):how==='chords'?'without moves':''});
   toast(`${s.name} added${how==='key'?' in '+pretty(kv(key)):how==='chords'?' with chords only':''}.`,'Undo',acts.undo);
 }
-function dupTile(i){ commit(()=>{ const c=clone(sec().chords[i]); delete c.key; sec().chords.splice(i+1,0,{...c,id:uid()}) }) }
+function dupTile(i){ use('dup'); commit(()=>{ const c=clone(sec().chords[i]); delete c.key; sec().chords.splice(i+1,0,{...c,id:uid()}) }) }
 function freeName(){ const have=song.sections.map(s=>s.name); return ['Verse','Chorus','Bridge','Intro','Closing','Section A','Section B','Section C'].find(n=>!have.includes(n))||'Section '+(have.length+1) }
 function moveKey(scope,to){
   const s=sec(), from=scope==='song'?song.key:secKey(s), target=to||song.key, d=mod(pc(target.root)-pc(from.root));
@@ -962,15 +962,69 @@ const acts={
   pesave:d=>{ const {cs,k,id,tag}=PE, name=$('pename').value.trim()||'My progression'; if(id&&!d.new) put('prog',{...items[id].data,name,num:cs.map(c=>romanFull(c,k)).join(' '),mode:k.mode,cs:snap(cs),key:{...k},tuning:clone(song.tuning||null)}); else saveProg(id?name+' copy':name,cs,k,tag); shut(); render(); toast('Saved to my progressions.') },
 };
 let dropAt=0;
+// ---- How I use it: counts of taps and time per screen, kept on this device and off until someone turns it on ----
+// [group, label, taps that count, 1 if it changes the song or path]. Only what is listed here is ever counted.
+const FEATS=[
+['Compose','Add a chord','quick new',1],['Compose','Open a chord to edit','open'],['Compose','Pick another shape','pick'],['Compose','Add a finger move','addstep copystep'],['Compose','Move a chord','move',1],['Compose','Duplicate a chord','dup duptile',1],['Compose','Remove a chord','rm',1],['Compose','Play a section','play'],['Compose','Add or duplicate a section','addsec secdup',1],['Compose','Use themes','thadd verins thdup verswap',1],['Compose','Open comments','notes'],['Compose','Change the key','songkey seckey',1],['Compose','Change the tuning','tuning tuneset',1],
+['Recordings','Record','recstart'],['Recordings','Play a recording','recplay hearsong'],['Recordings','Add an audio file','recadd'],
+['Performance','Numerals','pnum'],['Performance','Shapes','pshapes'],['Performance','Frets','pfrets'],['Performance','Moves','pmoves'],['Performance','Bar lines','pbars'],['Performance','Comments','pnotes'],['Performance','Themes','pthemes'],['Performance','Text size','z'],['Performance','Tap a chord for its shape','pop'],['Performance','Shapes or Frets for one section','secview'],
+['Library','Open a chord shape','libshape'],['Library','Save a voicing','savevoice fsave'],['Library','Add a found chord to the song','fadd',1],['Library','Play a progression','progplay'],['Library','Add a progression to the song','useprog secprog peuse',1],['Library','Write a progression','pbsave'],['Library','Edit a progression','progedit'],['Library','Hear a key','kplay'],['Library','Use a key it found','kset',1],
+['Maps','Trace my song','mtrace tmmap'],['Maps','Add a chord to the path','mapadd ckadd',1],['Maps','Route to a chord','mapto'],['Maps','Play the path','mapplay'],['Maps','Add the path to the song','mapuse',1],['Maps','Save the path as a progression','mapsave'],['Maps','Compare two chords','ckcmp ckboth'],['Maps','Hear a move','mvhear cmhear'],['Maps','Add a move','mvadd cmadd',1],['Maps','Hear a chord in between','behear'],['Maps','Insert a chord in between','beins mapins ckins',1],['Maps','Whole path on the pitch clock','ck:path'],['Maps','Scale and modes on the pitch clock','ck:scale'],['Maps','Intervals','iv'],['Maps','Choose a mode','modego'],['Maps','Hear a section in another mode','rcnew'],['Maps','Recolor a section','rcuse rccopy',1],
+['Songs','New song','newsong'],['Songs','Switch songs','opensong'],['Songs','Copy a song','dupsong'],['Songs','Back up everything','backup']].map(([g,l,a,c])=>({id:a.split(' ')[0],g,l,a:a.split(' '),c}));
+const FEAT=Object.fromEntries(FEATS.flatMap(f=>f.a.map(a=>[a,f]))), LIBN={mine:'My voicings',shapes:'Chord shapes',progs:'Progressions',find:'Chord finder',key:'Key finder'};
+let US=SOLO?ls.get('fs.usage',null):null, usSpan=7, usAsk=false, usLast=null, usUndo=0, usTouch=Date.now(), usAt=Date.now(), usGone=0, usWhere='', usT;
+if(!US||typeof US.d!=='object'||!US.d) US={on:false,d:{}};
+const usDay=(t=Date.now())=>new Date(t).toLocaleDateString('en-CA'), usKeep=()=>{ clearTimeout(usT); usT=null; ls.set('fs.usage',US) }, usSoon=()=>{ usT??=setTimeout(usKeep,2000) };
+function usNow(){ const k=usDay(); if(!US.d[k]){ US.d[k]={c:{},t:{},u:{}}; for(const x of Object.keys(US.d).sort().slice(0,-90)) delete US.d[x] } return US.d[k] }
+const usAdd=(o,k,n=1)=>{ o[k]=(o[k]||0)+n; usSoon() };
+const usScreen=()=>prefs.view==='library'?prefs.lib==='maps'?'map:'+prefs.map:'lib:'+prefs.lib:prefs.view;
+const usName=k=>k==='compose'?'Compose':k==='perform'?'Performance':k.startsWith('map:')?MAPNAMES[k.slice(4)]:LIBN[k.slice(4)];
+function use(a){ if(!US.on) return; const f=FEAT[a]; if(!f) return; usAdd(usNow().c,f.id); usLast=f.c?{id:f.id,t:Date.now()}:null }
+// An undo within 20 seconds counts against the change it took back
+function undid(){ const t=Date.now(); if(!US.on||t-usUndo<100) return; usUndo=t; const d=usNow(); usAdd(d.c,'undo'); if(usLast&&t-usLast.t<20000) usAdd(d.u,usLast.id); usLast=null }
+// Time counts while the app is in front, up to 5 minutes after the last touch (15 in Performance, where hands are on the guitar)
+function usTick(){ const t=Date.now(), gap=t-usAt, was=usWhere; usAt=t; usWhere=usScreen(); if(!US.on||document.hidden||!was||gap<=0||gap>60000||$('use')) return; if(t-usTouch>(was==='perform'?15:5)*60000) return; usAdd(usNow().t,was,gap/1000) }
+if(SOLO){
+  document.addEventListener('click',e=>{ const b=e.target.closest?.('[data-act]'); if(!b||b.disabled||performance.now()-dropAt<350) return; const a=b.dataset.act;
+    if(a==='undo') return undid(); if(b.textContent==='Stop'||(a==='mapto'&&b.getAttribute('aria-pressed')==='true')) return;
+    use(a==='ckview'?'ck:'+b.dataset.v:a==='ckiv'?b.dataset.v?'iv':'':a) },true);
+  document.addEventListener('change',e=>{ if(['songkey','seckey','tuning','mtrace'].includes(e.target.id)&&e.target.value) use(e.target.id) },true);
+  for(const n of ['pointerdown','keydown','scroll']) addEventListener(n,()=>{ usTick(); usTouch=Date.now() },{capture:true,passive:true});
+  setInterval(usTick,15000);
+  addEventListener('visibilitychange',()=>{ if(document.hidden){ usGone=Date.now(); const t=usAt; if(US.on&&usWhere&&!$('use')&&usGone-t<60000&&usGone-usTouch<(usWhere==='perform'?15:5)*60000) usAdd(usNow().t,usWhere,(usGone-t)/1000); usAt=usGone; if(US.on) usKeep() } else { usAt=usTouch=Date.now(); if(US.on&&usAt-usGone>18e5) usAdd(usNow().c,'visit') } });
+  addEventListener('pagehide',()=>{ if(US.on) usKeep() });
+  if(US.on) usAdd(usNow().c,'visit') }
+function usSum(){ const from=usDay(Date.now()-(usSpan-1)*864e5), c={}, t={}, u={}; let days=0; for(const [k,d] of Object.entries(US.d)) if(k>=from){ days++; for(const [o,x] of [[c,d.c],[t,d.t],[u,d.u]]) for(const i in x) o[i]=(o[i]||0)+x[i] }
+  const top=o=>Object.entries(o).sort((a,b)=>b[1]-a[1]), by=Object.fromEntries(FEATS.map(f=>[f.id,f]));
+  return {days,visits:c.visit||0,undos:c.undo||0,time:top(t).filter(([k,n])=>n>=30&&usName(k)),used:top(c).filter(([k])=>by[k]).map(([k,n])=>[by[k],n]),back:top(u).filter(([k])=>by[k]).map(([k,n])=>[by[k],n,c[k]||n]),none:FEATS.filter(f=>!c[f.id]),dark:['compose','perform',...Object.keys(LIBN).map(k=>'lib:'+k),...Object.keys(MAPNAMES).map(k=>'map:'+k)].filter(k=>!(t[k]>=30)).map(usName)} }
+const usMin=s=>s<90?'1 min':s<3600?Math.round(s/60)+' min':`${Math.floor(s/3600)} hr ${Math.round(s%3600/60)} min`.replace(' 0 min',''), usTimes=n=>n===1?'once':n===2?'twice':n+' times';
+const usGroups=l=>[...new Set(l.map(f=>f.g))].map(g=>[g,l.filter(f=>f.g===g).map(f=>f.l)]);
+function usageSheet(){ usAsk=false; drawUsage() }
+function drawUsage(){ const head='<div class="stack" id="use"><div class="row"><h2 class="grow">How I use it</h2><button data-act="shut">Close</button></div>', priv='It counts taps and time, never your song names, chords, comments or recordings. The counts stay on this device unless you copy them.', has=Object.keys(US.d).length;
+  if(!US.on&&!has) return sheet(head+`<p>See which screens and tools you use most, which you haven’t tried, and what you tend to undo.</p><p>${priv}</p><div class="row"><button class="pri" data-act="uson">Start counting</button></div></div>`);
+  const x=usSum(), bars=(l,nm,val)=>{ const m=Math.max(...l.map(a=>a[1])); return `<div class="ubars">${l.map(a=>`<div><span>${nm(a)}</span><i><s style="width:${Math.max(2,a[1]/m*100)}%"></s></i><b>${val(a)}</b></div>`).join('')}</div>` };
+  sheet(head+`<div class="chips">${chips([['7','Last 7 days'],['30','Last 30 days'],['90','Last 90 days']],String(usSpan),'usspan')}</div>${US.on?'':'<p class="rnote2">Counting is off. These are your earlier counts.</p>'}
+  ${x.days?`<p>Used on ${x.days} ${x.days===1?'day':'days'}, opened ${usTimes(x.visits)}.</p>`:'<p>Nothing counted in this stretch yet.</p>'}
+  ${x.time.length?`<h3>Where your time goes</h3>${bars(x.time,a=>usName(a[0]),a=>usMin(a[1]))}`:x.days?'<p class="sm">Time shows up after you’ve spent half a minute on a screen.</p>':''}
+  ${x.used.length?`<h3>What you use most</h3>${bars(x.used.slice(0,12),a=>`${a[0].l}<em>${a[0].g}</em>`,a=>a[1])}`:''}
+  ${x.back.length?`<h3>What you undo right away</h3><p>${x.back.slice(0,6).map(([f,n,of])=>`${f.l}: ${n} of ${Math.max(n,of)}`).join('<br>')}</p>`:''}
+  ${x.used.length?`<h3>Not used in this stretch</h3>${x.dark.length?`<p><b>Screens:</b> ${x.dark.join(', ')}</p>`:''}${usGroups(x.none).map(([g,l])=>`<p><b>${g}:</b> ${l.join(', ')}</p>`).join('')}`:''}
+  <div class="row">${x.days?'<button class="pri" data-act="uscopy">Copy summary</button>':''}<button data-act="${US.on?'usoff':'uson'}">${US.on?'Stop counting':'Start counting'}</button><button class="warn" data-act="usclear">${usAsk?'Tap again to clear':'Clear counts'}</button></div><p class="sm">${priv} Screens left untouched stop counting after 5 minutes, or 15 in Performance. Counts older than 90 days drop off.</p></div>`) }
+function usText(){ const x=usSum(), l=[`How I use Chord Composer, last ${usSpan} days (version ${SOLO.v})`,`Used on ${x.days} ${x.days===1?'day':'days'}, opened ${usTimes(x.visits)}, ${x.undos} ${x.undos===1?'undo':'undos'}`,'','Time by screen',...x.time.map(([k,n])=>`- ${usName(k)}: ${usMin(n)}`),'','Taps',...x.used.map(([f,n])=>`- ${f.g}, ${f.l}: ${n}`)];
+  if(x.back.length) l.push('','Undone right away',...x.back.map(([f,n,of])=>`- ${f.l}: ${n} of ${Math.max(n,of)}`)); l.push('','Not used',...(x.dark.length?['- Screens: '+x.dark.join(', ')]:[]),...usGroups(x.none).map(([g,a])=>`- ${g}: ${a.join(', ')}`)); return l.join('\n') }
+Object.assign(acts,{usage:usageSheet,usspan:d=>{usSpan=+d.v;usAsk=false;drawUsage()},
+  uson:()=>{ US.on=true; usAt=usTouch=Date.now(); usAdd(usNow().c,'visit'); usKeep(); drawUsage(); toast('Counting has started.') },usoff:()=>{ US.on=false; usKeep(); drawUsage() },
+  usclear:()=>{ if(!usAsk){ usAsk=true; return drawUsage() } usAsk=false; US.d={}; usLast=null; usKeep(); drawUsage(); toast('Counts cleared.') },
+  uscopy:async()=>{ const s=usText(); try{ await navigator.clipboard.writeText(s) }catch{ const a=document.createElement('textarea'); a.value=s; $('sheet').append(a); a.select(); const ok=document.execCommand('copy'); a.remove(); if(!ok) return toast('The summary couldn’t be copied.') } toast('Summary copied.') }});
 function tileMenu(i){ const m=$('tmenu'), t=document.querySelector(`#grid .tile[data-i="${i}"]`); if(!t) return; m.innerHTML=`<button class="rose" data-act="tmdup" data-i="${i}">Duplicate</button><button data-act="tmedit" data-i="${i}">Edit</button><button data-act="tmtheme" data-i="${i}">${sec().chords[i].th?'Theme':'Start a theme'}</button><button data-act="tmmap" data-i="${i}">Show on a map</button><button class="warn" data-act="tmdel" data-i="${i}">Remove</button>`; m.hidden=false;
   const r=t.getBoundingClientRect(), w=m.offsetWidth, h=m.offsetHeight; m.style.left=Math.max(8,Math.min(innerWidth-w-8,r.left+r.width/2-w/2))+'px'; m.style.top=Math.max(8,Math.min(innerHeight-h-8,r.top+r.height/2-h/2))+'px'; m.firstChild.focus({preventScroll:true}) }
 addEventListener('pointerdown',e=>{ if(!$('tmenu').hidden&&!e.target.closest?.('#tmenu')){ $('tmenu').hidden=true; if(e.target.closest?.('#grid')) dropAt=performance.now() } },true);
 document.addEventListener('click',e=>{ if(performance.now()-dropAt<350){ e.preventDefault(); return }
   const b=e.target.closest('[data-act]'); if(b?.dataset.act==='thmenu'&&pick) return pickEnd(+b.closest('.tile').dataset.i); if(b?.dataset.act==='pop') return popShape(b,b.dataset.s,+b.dataset.i); if(b&&!b.disabled) return acts[b.dataset.act](b.dataset,b);
   const t=e.target.closest('#grid .tile'); if(t&&pick) return pickEnd(+t.dataset.i); if(t) e.target.closest('.grip')?tileMenu(+t.dataset.i):openTile(+t.dataset.i) });
-const openTile=i=>edit('tile',sec().chords[i],{i});
-function removeTile(i){ const n=chordName(sec().chords[i]); commit(()=>sec().chords.splice(i,1)); toast(`${n} removed.`,'Undo',acts.undo) }
-function moveTile(a,b){ if(a!==b) commit(()=>{const s=sec().chords;s.splice(b,0,...s.splice(a,1)); const c=s[b], L=s[b-1]?.th, R=s[b+1]?.th; if(L&&L.i===R?.i) c.th={...L}; else if(c.th&&L?.i!==c.th.i&&R?.i!==c.th.i) delete c.th}); else render() }
+const openTile=i=>{ use('open'); edit('tile',sec().chords[i],{i}) };
+function removeTile(i){ use('rm'); const n=chordName(sec().chords[i]); commit(()=>sec().chords.splice(i,1)); toast(`${n} removed.`,'Undo',acts.undo) }
+function moveTile(a,b){ if(a!==b) use('move'); if(a!==b) commit(()=>{const s=sec().chords;s.splice(b,0,...s.splice(a,1)); const c=s[b], L=s[b-1]?.th, R=s[b+1]?.th; if(L&&L.i===R?.i) c.th={...L}; else if(c.th&&L?.i!==c.th.i&&R?.i!==c.th.i) delete c.th}); else render() }
 document.addEventListener('keydown',e=>{ if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('.mn,.ckn,.hc,.ckside')){ e.preventDefault(); const v=e.target.dataset.v, A=e.target.dataset.act; if(A==='mapnear'||A==='mapchip') return acts[A](e.target.dataset); if(A!=='mapgo'){ acts[A]({v}); return document.querySelector(`#map [data-act="${A}"][data-v="${v}"]`)?.focus() } mapGo(v); return document.querySelector(`#map [data-n="${v}"]`)?.focus() } if(e.key==='Escape') $('tmenu').hidden=true; const t=e.target.closest?.('#grid .tile');
   if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'&&!/INPUT|TEXTAREA/.test(e.target.tagName)&&!E){ e.preventDefault(); return e.shiftKey?acts.redo():acts.undo() }
   if(!t) return; const i=+t.dataset.i;
@@ -1025,7 +1079,7 @@ addEventListener('pointermove',e=>{ if(!drag||e.pointerId!==drag.id) return; con
 function endDrag(cancel){ if(!drag) return; clearTimeout(drag.timer); const d=drag; drag=null; if(!d.on) return; dropAt=performance.now(); d.g.remove(); $('zones').hidden=true; $('trash').classList.remove('over'); $('dupz').classList.remove('over');
   if(cancel) return render(); if(d.over===$('trash')) return removeTile(d.from); if(d.over===$('dupz')) return dupTile(d.from);
   if(!d.moved){ render(); return tileMenu(d.from) }
-  if(d.over){ const j=+d.over.dataset.i; const c=sec().chords[d.from]; commit(()=>{ sec().chords.splice(d.from,1); delete c.th; song.sections[j].chords.push(c) }); return toast(`${chordName(c)} moved to ${song.sections[j].name||'the section'}.`,'Undo',acts.undo) }
+  if(d.over){ const j=+d.over.dataset.i; const c=sec().chords[d.from]; use('move'); commit(()=>{ sec().chords.splice(d.from,1); delete c.th; song.sections[j].chords.push(c) }); return toast(`${chordName(c)} moved to ${song.sections[j].name||'the section'}.`,'Undo',acts.undo) }
   moveTile(d.from,d.to) }
 addEventListener('pointerup',e=>{ if(drag&&e.pointerId===drag.id) endDrag() }); addEventListener('pointercancel',e=>{ if(drag&&e.pointerId===drag.id) endDrag(true) });
 document.addEventListener('touchmove',e=>{ if(drag?.on||drag?.quick) e.preventDefault() },{passive:false}); $('grid').addEventListener('contextmenu',e=>{ e.preventDefault(); const t=e.target.closest('.tile'); if(t&&!drag&&performance.now()-dropAt>600) tileMenu(+t.dataset.i) });
