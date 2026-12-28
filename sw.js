@@ -1,5 +1,5 @@
 // Keeps the whole app on the device so it opens without a connection.
-const V='2026.12.28-7d37c', CACHE='chord-composer-'+V, FILES=["./", "app.js", "theory.js", "figtree.woff2", "gabarito.woff2"];
+const V='2026.12.28-9024a', CACHE='chord-composer-'+V, FILES=["./", "app.js", "theory.js", "figtree.woff2", "gabarito.woff2"];
 self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>Promise.all(FILES.map(async f=>{ const r=await fetch(f,{cache:'reload'}); if(!r.ok) throw Error(f); await c.put(f,r) })))));
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('chord-composer-')&&x!==CACHE).map(x=>caches.delete(x)))).then(()=>self.clients.claim())));
 self.addEventListener('message',e=>{ if(e.data==='go') self.skipWaiting() });

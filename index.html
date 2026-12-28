@@ -174,6 +174,7 @@ button.rose.pl,.prog button.rose.pl,.mpath button.rose.pl,#lib .chips:not(.rts) 
 #solobar{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:60;background:var(--msg);color:#111c2b;border:2px solid var(--path);border-radius:14px;padding:10px 12px;display:flex;gap:10px;align-items:center;max-width:calc(100% - 24px);font-weight:600}
 #use p,#use h3{margin:0}#use{gap:12px}#use h3{margin-top:8px}.ubars{display:grid;gap:6px}.ubars>div{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 84px;gap:10px;align-items:center;font-size:15px}.ubars em{display:block;font-style:normal;font-size:13px;color:var(--mute);line-height:1.2}.ubars i{height:14px;border-radius:4px;background:var(--soft)}.ubars s{display:block;height:100%;border-radius:4px;background:var(--head)}.ubars b{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
 #use .chips button[aria-pressed=true]{background:var(--head);color:#fff}
+#sheet .ck input{width:22px;min-height:22px;height:22px;accent-color:var(--ink);flex:none}#sheet .take p,#sheet .take h3{margin:0}@media(max-width:560px){.song{flex-wrap:wrap}.song .open{flex:1 0 100%}}
 body{height:100dvh;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}.top{position:sticky;top:0;padding-top:calc(8px + env(safe-area-inset-top) + min(32px,env(safe-area-inset-top)))}#toast,#recbar,#pickbar{bottom:calc(18px + env(safe-area-inset-bottom))}
 </style>
 <dialog id="editor" aria-label="Chord editor"><div class="eh" id="eh"></div><div class="eb"><div class="el"><div id="edg"></div><div class="fings" id="fings"></div><div class="row" id="etools"></div></div><div class="er" id="er"></div></div><div class="ef" id="ef"></div></dialog>
@@ -182,5 +183,5 @@ body{height:100dvh;padding:0 env(safe-area-inset-right) env(safe-area-inset-bott
 <div id="recbar" hidden><i></i><span>Recording</span><span id="rectime">0:00</span><span class="lvl"><span id="reclevel"></span></span><button data-act="recstop">Stop</button></div>
 <input type="file" id="recfile" accept="audio/*,.m4a,.mp3,.wav" hidden>
 <input type="file" id="restore" accept=".json,application/json" hidden>
-<script>window.SOLO={v:"2026.12.28-7d37c"}</script><script src="theory.js"></script><script src="app.js"></script>
+<script>window.SOLO={v:"2026.12.28-9024a"}</script><script src="theory.js"></script><script src="app.js"></script>
 </body></html>
