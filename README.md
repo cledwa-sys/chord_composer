@@ -6,6 +6,6 @@ A songwriting app for fingerstyle guitar. It runs in the browser, works offline 
 
 **Backups:** in the app, tap Songs, then Back up everything. Deleting the app from the Home Screen deletes its songs, so keep a recent backup.
 
-**How I use it:** an optional page under Songs that counts taps and time on each screen. It is off until you turn it on, never counts song content, and stays on the device.
+**My usage:** an optional page under Songs that counts taps and time on each screen. It is off until you turn it on, never counts song content, and stays on the device.
 
 Fonts: Figtree and Gabarito, SIL Open Font License (see `fonts-license.txt`).
