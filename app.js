@@ -6,13 +6,14 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8), clo
 const C0={root:'C',mode:'major'};
 
 // ---- Storage: a copy on this device at once, then the person's private online store ----
-let items={}, prefs={view:'compose',cur:null,sec:0,lib:'shapes',z:44,num:true,shapes:false,lr:'C',lt:'maj',map:'cube'};
+let items=Object.create(null), prefs={view:'compose',cur:null,sec:0,lib:'shapes',z:44,num:true,shapes:false,lr:'C',lt:'maj',map:'cube'};
 const ls={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}};
-const valid=i=>i&&typeof i==='object'&&['song','voicing','prog','rec'].includes(i.kind)&&(i.deleted||i.data);
-for(const [k,v] of Object.entries(ls.get('fs.items')||{})) if(valid(v)) items[k]=v;
-Object.assign(prefs,ls.get('fs.prefs')||{});
-let stuck=false, audioAt=null, col=null, remote={}, confirmed=false, dirty=new Set(), pushing=false, localOK=true, pushT;
-const list=kind=>Object.entries(items).filter(([,v])=>v.kind===kind&&!v.deleted).map(([id,v])=>v.data).sort((a,b)=>(items[b.id].updated)-(items[a.id].updated));
+const okId=v=>typeof v==='string'&&/^[\w-]{1,80}$/.test(v)&&!['__proto__','constructor','prototype'].includes(v);
+const valid=i=>i&&typeof i==='object'&&['song','voicing','prog','rec'].includes(i.kind)&&(i.deleted||i.data&&typeof i.data==='object'&&(i.kind!=='song'||Array.isArray(i.data.sections)&&i.data.sections.length>0));
+for(const [k,v] of Object.entries(ls.get('fs.items')||{})) if(okId(k)&&valid(v)){ if(v.data) v.data.id=k; if(!Number.isFinite(v.updated)) v.updated=0; items[k]=v }
+for(const [k,v] of Object.entries(ls.get('fs.prefs')||{})) if(k!=='__proto__') prefs[k]=v;
+let stuck=false, audioAt=null, col=null, remote=Object.create(null), confirmed=false, dirty=new Set(), pushing=false, localOK=true, pushT;
+const list=kind=>Object.entries(items).filter(([,v])=>v.kind===kind&&!v.deleted).sort((a,b)=>b[1].updated-a[1].updated).map(([,v])=>v.data);
 const keep=()=>{ localOK=ls.set('fs.items',items) };
 const savePrefs=()=>ls.set('fs.prefs',prefs);
 function put(kind,data){ items[data.id]={kind,data,updated:Date.now()}; keep(); queue(data.id) }
@@ -32,16 +33,17 @@ function status(){
 }
 function merge(snap){
   let cur=false, any=false;
-  for(const d of snap.docs){ const r=d.data(); if(!r) continue; if(!d.metadata?.hasPendingWrites) remote[d.id]=r.updated;
+  for(const d of snap.docs){ const r=d.data(); if(!r||!okId(d.id)) continue; if(!d.metadata?.hasPendingWrites) remote[d.id]=r.updated;
     if(items[d.id]&&items[d.id].updated>=r.updated) continue;
-    let data=null; try{ data=r.deleted?null:JSON.parse(r.json) }catch{ continue }
+    let data=null; try{ data=r.deleted?null:cleanItem(r.kind,JSON.parse(r.json),d.id) }catch{ continue }
     const it={kind:r.kind,updated:r.updated,...(r.deleted?{deleted:true}:{data})}; if(!valid(it)) continue;
     items[d.id]=it; any=true; if(song&&d.id===song.id) cur=true;
   }
   if(!snap.metadata.fromCache){ confirmed=true; for(const id in items) if(!(remote[id]>=items[id].updated)) dirty.add(id); if(dirty.size) push(); sendAudio(); tidyAudio() }
   if(any){ keep();
-    if(cur){ if(items[song.id].deleted) openLatest(); else { song=clone(items[song.id].data); undo=[]; redo=[]; if(!E) useTuning() } }
-    else if(song.draft&&song.fresh) openLatest();
+    if(cur){ if(items[song.id].deleted) openLatest(); else { song=clone(items[song.id].data); undo=[]; redo=[]; prefs.sec=okSec(prefs.sec); if(!E) useTuning() } }
+    else if(song?.draft&&song.fresh) openLatest();
+    if(!song) return status();
     if(!document.querySelector('dialog[open]')&&!drag&&!/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) render();
     refreshRecs();
   }
@@ -68,9 +70,10 @@ function starter(){ const s=blank(), F={G:['G','maj','320003','21...3'],Em:['E',
     sect('Bridge','Moves to E minor, the relative minor of G.',[c('Em'),c('B7'),c('C',hi()),c('D')],{key:{root:'E',mode:'minor'}}),
     sect('Closing','The verse theme again, coming to rest on G.',[...run(A(),v1),c('G')])]}) }
 
-function openSong(s){ song=clone(s); undo=[]; redo=[]; prefs.cur=song.id; prefs.sec=0; useTuning(); savePrefs() }
+const okSec=n=>Math.max(0,Math.min(Math.floor(+n)||0,song.sections.length-1));
+function openSong(s){ if(song&&s.id!==song.id) $('toast').hidden=true; song=clone(s); undo=[]; redo=[]; prefs.cur=song.id; prefs.sec=0; useTuning(); savePrefs() }
 function openLatest(){ const l=list('song'); openSong(l.length?l[0]:starter()) }
-function boot(){ const s=items[prefs.cur]; const sec=prefs.sec; if(s&&!s.deleted&&s.kind==='song'){ openSong(s.data); prefs.sec=Math.min(sec,song.sections.length-1) } else openLatest() }
+function boot(){ const s=items[prefs.cur]; const sec=prefs.sec; if(s&&!s.deleted&&s.kind==='song'){ openSong(s.data); prefs.sec=okSec(sec) } else openLatest() }
 const store=()=>{ delete song.draft; delete song.fresh; put('song',clone(song)) };
 function mark(){ undo.push(JSON.stringify(song)); if(undo.length>80) undo.shift(); redo=[] }
 // opt.quiet: no theme message; opt.label: label for any new theme versions this change makes
@@ -127,7 +130,7 @@ function pickStart(i){ pick={s:sec().id,a:i}; render() }
 function pickEnd(i){ const a=Math.min(pick.a,i), z=Math.max(pick.a,i); pick=null; render(); nameTheme(a,z) }
 function nameTheme(a,z){ const cs=sec().chords.slice(a,z+1), l=song.themes||[], next=String.fromCharCode(65+l.length%26)+' theme';
   sheet(`<div class="stack"><div class="row"><h2 class="grow">Make a theme</h2><button data-act="shut">Cancel</button></div><p>${cs.map(c=>esc(chordName(c))).join('  ')}</p>
-  ${l.length?`<div class="dupbox"><h3>A version of a theme you have</h3><div class="row">${l.map(t=>`<button data-act="thadd" data-t="${t.id}" data-a="${a}" data-z="${z}" style="${TS(look(t),1)}">${esc(t.name)}</button>`).join('')}</div></div>`:''}
+  ${l.length?`<div class="dupbox"><h3>A version of a theme you have</h3><div class="row">${l.map(t=>`<button data-act="thadd" data-t="${esc(t.id)}" data-a="${a}" data-z="${z}" style="${TS(look(t),1)}">${esc(t.name)}</button>`).join('')}</div></div>`:''}
   <div class="dupbox"><h3>${l.length?'Or a new theme':'Name it'}</h3><div class="row"><input id="thnew" value="${esc(next)}" aria-label="Theme name" autocomplete="off" style="flex:1"><button class="pri" data-act="thadd" data-a="${a}" data-z="${z}">Save theme</button></div></div></div>`) }
 function addTheme(a,z,tid,name){ let t,v; const cs=sec().chords.slice(a,z+1), g=sigOf(cs);
   commit(()=>{ song.themes??=[]; t=themeOf(tid); if(!t){ const used=song.themes.map(x=>x.c); t={id:uid(),name:name||'Theme',c:(k=>k<0?used.length%TC.length:k)(TC.findIndex((_,k)=>!used.includes(k))),versions:[]}; song.themes.push(t) }
@@ -137,24 +140,24 @@ function matches(g,n){ const out=[]; for(const s of song.sections) for(let k=0;k
 const units=cs=>{ const out=[]; cs.forEach(c=>{ const l=out.at(-1); if(l&&c.th&&l[0].th?.i===c.th.i) l.push(c); else out.push([c]) }); return out };
 const places=vid=>{ const m=new Map(); runs().filter(x=>x.v===vid).forEach(x=>m.set(x.s.name||'Untitled',(m.get(x.s.name||'Untitled')||0)+1)); return [...m].map(([n,k])=>n+(k>1?` ×${k}`:'')).join(', ') };
 let thHere=null;
-function verRow(t,v,run){ const on=run?.v===v.id, used=places(v.id); return `<div class="take"><div class="row"><b class="vn" style="${TS(look(t,v.n),1)}">v${v.n}</b><input data-vl="${v.id}" data-t="${t.id}" id="vl-${v.id}" value="${esc(v.label)}" placeholder="Describe this version" aria-label="Description of version ${v.n}" autocomplete="off"></div>
+function verRow(t,v,run){ const on=run?.v===v.id, used=places(v.id); return `<div class="take"><div class="row"><b class="vn" style="${TS(look(t,v.n),1)}">v${v.n}</b><input data-vl="${esc(v.id)}" data-t="${esc(t.id)}" id="vl-${v.id}" value="${esc(v.label)}" placeholder="Describe this version" aria-label="Description of version ${v.n}" autocomplete="off"></div>
   <p>${v.chords.map(c=>esc(chordName(c))).join('  ')}${v.chords.some(c=>c.moves)?' <span class="sm">(with moves)</span>':''}</p><p class="sm">${used?'In '+esc(used):'Not in the song right now'}</p>
-  <div class="row"><button data-act="verplay" data-t="${t.id}" data-v="${v.id}">Play</button><button data-act="verins" data-t="${t.id}" data-v="${v.id}">Add to end of ${esc(sec().name)||'section'}</button>${run&&!on?`<button data-act="verswap" data-v="${v.id}">Use here</button>`:''}${on?'<span class="rn">Used here</span>':''}${used?'':`<button class="warn" data-act="verdel" data-t="${t.id}" data-v="${v.id}">Delete</button>`}</div></div>` }
+  <div class="row"><button data-act="verplay" data-t="${esc(t.id)}" data-v="${esc(v.id)}">Play</button><button data-act="verins" data-t="${esc(t.id)}" data-v="${esc(v.id)}">Add to end of ${esc(sec().name)||'section'}</button>${run&&!on?`<button data-act="verswap" data-v="${esc(v.id)}">Use here</button>`:''}${on?'<span class="rn">Used here</span>':''}${used?'':`<button class="warn" data-act="verdel" data-t="${esc(t.id)}" data-v="${esc(v.id)}">Delete</button>`}</div></div>` }
 function themeSheet(i){ const x=runOf(i); if(!x) return; thHere=i; const t=themeOf(x.t), v=verOf(x.t,x.v), n=runs().filter(y=>y.t===t.id).length, us=units(x.s.chords), k=us.findIndex(u=>u[0].th?.i===i);
-  sheet(`<div class="stack"><div class="row"><h2 class="grow">${esc(verName(t,v))}</h2><button data-act="shut">Close</button></div><label class="f">Theme name<input data-thn="${t.id}" id="thn" value="${esc(t.name)}" autocomplete="off"></label>
+  sheet(`<div class="stack"><div class="row"><h2 class="grow">${esc(verName(t,v))}</h2><button data-act="shut">Close</button></div><label class="f">Theme name<input data-thn="${esc(t.id)}" id="thn" value="${esc(t.name)}" autocomplete="off"></label>
   <div class="row"><button data-act="thplay">Play</button><button class="rose" data-act="thdup">Duplicate</button><button data-act="thmove" data-d="-1" ${k>0?'':'disabled'}>Move earlier</button><button data-act="thmove" data-d="1" ${k<us.length-1?'':'disabled'}>Move later</button></div>
   <h3>Versions</h3>${t.versions.map(y=>verRow(t,y,x)).join('')}
   <div class="row">${n>1?`<button data-act="thall">Make all ${n} places match this one</button>`:''}<button data-act="thsave">Save to my progressions</button><button data-act="thun">Remove the label</button><button class="warn" data-act="thdel">Remove these chords</button></div></div>`) }
 function themesSheet(){ thHere=null; const l=song.themes||[];
-  sheet(`<div class="stack"><div class="row"><h2 class="grow">Themes</h2><button data-act="shut">Close</button></div>${l.length?l.map(t=>`<div class="dupbox"><div class="row"><input data-thn="${t.id}" id="thn-${t.id}" value="${esc(t.name)}" aria-label="Theme name" autocomplete="off" style="flex:1;font-weight:700"><button class="warn" data-act="thkill" data-t="${t.id}">Delete theme</button></div>${t.versions.map(v=>verRow(t,v)).join('')}</div>`).join(''):'<p>A theme is a short idea that comes back in a song. Hold a chord tile, tap <b>Start a theme</b>, then tap the last chord in it.</p>'}</div>`) }
+  sheet(`<div class="stack"><div class="row"><h2 class="grow">Themes</h2><button data-act="shut">Close</button></div>${l.length?l.map(t=>`<div class="dupbox"><div class="row"><input data-thn="${esc(t.id)}" id="thn-${esc(t.id)}" value="${esc(t.name)}" aria-label="Theme name" autocomplete="off" style="flex:1;font-weight:700"><button class="warn" data-act="thkill" data-t="${esc(t.id)}">Delete theme</button></div>${t.versions.map(v=>verRow(t,v)).join('')}</div>`).join(''):'<p>A theme is a short idea that comes back in a song. Hold a chord tile, tap <b>Start a theme</b>, then tap the last chord in it.</p>'}</div>`) }
 const reSheet=()=>thHere?themeSheet(thHere):themesSheet();
 const band=(s,k)=>{ const c=s.chords[k], t=c?.th&&themeOf(c.th.t), v=t&&verOf(t.id,c.th.v); if(!v) return null; return {t,v,c:look(t,v.n),first:s.chords[k-1]?.th?.i!==c.th.i,last:s.chords[k+1]?.th?.i!==c.th.i,name:verName(t,v)} };
-function step(from,to){ if(!from.length) return; $('toast').hidden=true; to.push(JSON.stringify(song)); song=JSON.parse(from.pop()); prefs.sec=Math.min(prefs.sec,song.sections.length-1); store(); render() }
+function step(from,to){ if(!from.length) return; $('toast').hidden=true; to.push(JSON.stringify(song)); song=JSON.parse(from.pop()); prefs.sec=okSec(prefs.sec); store(); render() }
 const sec=()=>song.sections[prefs.sec];
 const secKey=s=>s.key||song.key;
 function keyAt(s,i){ let k=secKey(s); for(let j=0;j<=i&&j<s.chords.length;j++) if(s.chords[j].key) k=s.chords[j].key; return k }
 const endKey=s=>keyAt(s,s.chords.length);
-const kv=k=>k?k.root+' '+k.mode:'', vk=v=>{ if(!v) return null; const [root,mode]=v.split(' '); return {root,mode} };
+const kv=k=>k?String(k.root).replace(/[^A-G#b]/g,'')+' '+(k.mode==='minor'?'minor':'major'):'', vk=v=>{ if(!v) return null; const [root,mode]=v.split(' '); return {root,mode} };
 const keyOpts=(sel,first)=>(first?`<option value="">${first}</option>`:'')+[['Major',MAJOR_KEYS,'major'],['Minor',MINOR_KEYS,'minor']].map(([l,ks,m])=>`<optgroup label="${l}">${ks.map(r=>`<option value="${r} ${m}" ${kv(sel)===r+' '+m?'selected':''}>${pretty(r)} ${m}</option>`).join('')}</optgroup>`).join('');
 const same=(a,b)=>pc(a.root)===pc(b.root)&&a.type===b.type&&(a.bass?pc(a.bass):-1)===(b.bass?pc(b.bass):-1);
 // Reuse the voicing already in this song for the same chord, else the standard shape
@@ -168,7 +171,7 @@ const names=(c,s)=>[c.frets,...(c.moves||[]).map(m=>stepFrets(c,m))].map(f=>note
 // Small tab of only the strings that move: e 0 h3 p1 0
 function moveTab(c){
   const mv=movers(c); if(!mv.length) return '';
-  const rows=mv.map(s=>{ let p=c.frets[s]; return `<span><i>${strName(s)}</i> ${p<0?'x':p}${c.moves.map(m=>{ const f=stepFrets(c,m)[s], o=f===p?' –':` ${m.t||''}${f<0?'x':f}`; p=f; return o }).join('')}</span>` });
+  const rows=mv.map(s=>{ let p=c.frets[s]; return `<span><i>${strName(s)}</i> ${p<0?'x':p}${c.moves.map(m=>{ const f=stepFrets(c,m)[s], o=f===p?' –':` ${esc(m.t)}${f<0?'x':f}`; p=f; return o }).join('')}</span>` });
   if(mv.length===1) rows.push(`<span class="mn">${names(c,mv[0]).map(n=>pretty(n)||'x').join(' ')}</span>`);
   return `<div class="mv">${rows.join('')}</div>`;
 }
@@ -208,7 +211,7 @@ function compose(){ hello();
   const mt=meter(song.time), s=sec(), k=endKey(s);
   $('secs').innerHTML=song.sections.map((x,i)=>`<button data-act="sec" data-i="${i}" aria-pressed="${i===prefs.sec}">${esc(x.name)||'Untitled'}<span>${pretty(kv(secKey(x)))}${x.repeat>1?' ×'+x.repeat:''}</span></button>`).join('');
   $('songkey').innerHTML=keyOpts(song.key); $('time').innerHTML=METERS.map(t=>`<option ${t===(song.time||'4/4')?'selected':''}>${t}</option>`).join(''); $('tempo').value=song.tempo;
-  const tn=song.tuning; $('tuning').innerHTML=TUNINGS.map(t=>`<option value="${t.id}" ${(tn?.id||'std')===t.id?'selected':''}>${t.name} (${t.sub})</option>`).join('')+(tn?.id==='custom'?`<option value="custom" selected>Custom (${tuneName(tn)})</option>`:'')+`<option value="edit">${tn?.id==='custom'?'Edit custom tuning…':'Custom tuning…'}</option>`;
+  const tn=song.tuning; $('tuning').innerHTML=TUNINGS.map(t=>`<option value="${esc(t.id)}" ${(tn?.id||'std')===t.id?'selected':''}>${t.name} (${t.sub})</option>`).join('')+(tn?.id==='custom'?`<option value="custom" selected>Custom (${tuneName(tn)})</option>`:'')+`<option value="edit">${tn?.id==='custom'?'Edit custom tuning…':'Custom tuning…'}</option>`;
   $('bar').innerHTML=`<input id="secname" aria-label="Section name" value="${esc(s.name)}" placeholder="Section name" autocomplete="off">
   <select id="seckey" aria-label="Section key">${keyOpts(s.key,'Song key')}</select>
   <select id="secrep" aria-label="Repeats">${[1,2,3,4,5,6,7,8].map(n=>`<option value="${n}" ${n===s.repeat?'selected':''}>Play ×${n}</option>`).join('')}</select>
@@ -221,7 +224,7 @@ function compose(){ hello();
   $('grid').innerHTML=Array.from({length:slots},(_,i)=>{ const c=s.chords[i];
     if(!c) return `<div class="cell" style="order:${i}"><button class="slot" data-act="new" aria-label="Add a chord">${i===s.chords.length?'+':''}</button></div>`;
     const n=chordName(c), r=romanShort(c,keyAt(s,i));
-    const rows=rowsOf(c), th=band(s,i); return `<div class="cell tile${th?' th':''}${pick?.a===i?' sel':''}${rows>5?' tall':rows>4?' mid':''}${movers(c).length?' mvd':''}" data-i="${i}" style="order:${i}" tabindex="0" role="button" aria-label="${esc(n)}, ${r}, chord ${i+1}. Edit">${th?`<button class="thb${th.c.p>=0?' str':''}${th.first?' first':i%4===0?' cont':''}${th.last?' last':i%4===3?' go':''}" style="${TS(th.c)}" data-act="thmenu" data-i="${c.th.i}" aria-label="${esc(th.name)}${th.first?'':', continued'}">${th.first?onBand(th.c,esc(th.name)+(th.v.label?` <span>${esc(th.v.label)}</span>`:'')):i%4===0?onBand(th.c,'<span>continued</span>'):''}</button>`:''}<div class="in"><div class="tx"><span class="nm${long(n)}">${esc(n)}</span><span class="rn">${r}</span>${beatsOf(c,mt)!==mt.n?`<span class="bt in2">${lenText(beatsOf(c,mt),mt)}</span>`:''}</div>${beatsOf(c,mt)!==mt.n?`<span class="bt">${lenText(beatsOf(c,mt),mt)}</span>`:''}${diagram(c)}${moveTab(c)}${c.key?`<span class="kc">Key: ${pretty(kv(c.key))}</span>`:''}</div><i class="grip"></i></div>` }).join('');
+    const rows=rowsOf(c), th=band(s,i); return `<div class="cell tile${th?' th':''}${pick?.a===i?' sel':''}${rows>5?' tall':rows>4?' mid':''}${movers(c).length?' mvd':''}" data-i="${i}" style="order:${i}" tabindex="0" role="button" aria-label="${esc(n)}, ${r}, chord ${i+1}. Edit">${th?`<button class="thb${th.c.p>=0?' str':''}${th.first?' first':i%4===0?' cont':''}${th.last?' last':i%4===3?' go':''}" style="${TS(th.c)}" data-act="thmenu" data-i="${esc(c.th.i)}" aria-label="${esc(th.name)}${th.first?'':', continued'}">${th.first?onBand(th.c,esc(th.name)+(th.v.label?` <span>${esc(th.v.label)}</span>`:'')):i%4===0?onBand(th.c,'<span>continued</span>'):''}</button>`:''}<div class="in"><div class="tx"><span class="nm${long(n)}">${esc(n)}</span><span class="rn">${r}</span>${beatsOf(c,mt)!==mt.n?`<span class="bt in2">${lenText(beatsOf(c,mt),mt)}</span>`:''}</div>${beatsOf(c,mt)!==mt.n?`<span class="bt">${lenText(beatsOf(c,mt),mt)}</span>`:''}${diagram(c)}${moveTab(c)}${c.key?`<span class="kc">Key: ${pretty(kv(c.key))}</span>`:''}</div><i class="grip"></i></div>` }).join('');
 }
 // Shapes per section: a section's own button wins over the Shapes button at the top, and always brings its moves along
 // Each section can show shapes ('s'), frets ('f') or neither ('n'); older saves hold true or false
@@ -262,7 +265,7 @@ function drawPerform(){
   song.sections.map(s=>`<section class="ps"><div><div class="psh"><h2>${esc(s.name)||'Untitled'}</h2>${s.chords.length?[['s','Shapes'],['f','Frets']].map(([v,l])=>`<button data-act="secview" data-v="${v}" data-id="${esc(s.id)}" aria-pressed="${viewOf(s)===v}" aria-label="${l} for ${esc(s.name)||'this section'}">${l}</button>`).join(''):''}</div>${s.key&&kv(s.key)!==kv(song.key)?`<span class="kc">Key: ${pretty(kv(s.key))}</span><br>`:''}${s.repeat>1?`<span class="rep">×${s.repeat}</span>`:''}</div>${prefs.bars===false?plain(s):barred(s)}${prefs.pn!==false&&s.note?`<p class="pnote">${esc(s.note)}</p>`:''}</section>`).join('');
 }
 const chips=(arr,cur,act)=>arr.map(([v,l])=>`<button data-act="${act}" data-v="${v}" aria-pressed="${v===cur}">${l}</button>`).join('');
-const typeOpts=cur=>TYPES.map(t=>`<option value="${t.id}" ${t.id===cur?'selected':''}>${t.label}</option>`).join('');
+const typeOpts=cur=>TYPES.map(t=>`<option value="${esc(t.id)}" ${t.id===cur?'selected':''}>${t.label}</option>`).join('');
 let libShapes=[], pb={name:'',num:'',mode:null};
 function library(){
   document.querySelectorAll('#libtabs button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===prefs.lib));
@@ -358,11 +361,11 @@ function toAdd(){ const l=mp.path.filter(x=>!inSong(x)); if(l.length||changed().
 const pending=()=>changed().length+toAdd().length;
 // A new chord goes right after the chord it follows in the path
 const anchorOf=x=>{ const i=mp.path.indexOf(x); for(let j=i-1;j>=0;j--){ const l=linked(mp.path[j]); if(l) return {...l,i:l.i+1} } for(let j=i+1;j<mp.path.length;j++){ const l=linked(mp.path[j]); if(l) return l } };
-function useLabel(){ const a=toAdd(), c=changed(), n=a.length, m=c.length, all=n===mp.path.length, ss=new Set([...c.map(x=>linked(x).s),...(all?[sec()]:a.map(x=>anchorOf(x)?.s||sec()))]), to=ss.size>1?'your song':esc([...ss][0]?.name)||'section'; return m?`Save ${m+n} ${m+n===1?'change':'changes'} to ${to}`:all?`Add to ${to}`:n?`Add ${n} new to ${to}`:'No new chords to add' }
-function savePath(){ const a=toAdd(), c=changed(), all=a.length===mp.path.length, label=useLabel(); if(!a.length&&!c.length) return; stop(true);
+function useLabel(raw){ const a=toAdd(), c=changed(), n=a.length, m=c.length, all=n===mp.path.length, ss=new Set([...c.map(x=>linked(x).s),...(all?[sec()]:a.map(x=>anchorOf(x)?.s||sec()))]), to=ss.size>1?'your song':([...ss][0]?.name||'section'); if(raw===true) return to; return esc(m?`Save ${m+n} ${m+n===1?'change':'changes'} to ${to}`:all?`Add to ${to}`:n?`Add ${n} new to ${to}`:'No new chords to add') }
+function savePath(){ const a=toAdd(), c=changed(), all=a.length===mp.path.length, to=useLabel(true); if(!a.length&&!c.length) return; stop(true);
   commit(()=>{ for(const x of c){ const o=linked(x).c; o.frets=[...x.frets]; o.fingers=[...x.fingers]; if(x.moves?.length) o.moves=clone(x.moves); else delete o.moves; mp.base[x.id]=pSig(o) }
     for(const x of a){ const n={...snap([x])[0],id:uid()}, at=all?null:anchorOf(x); if(at){ const L=at.s.chords[at.i-1]?.th, R=at.s.chords[at.i]?.th; if(L&&L.i===R?.i) n.th={...L}; at.s.chords.splice(at.i,0,n) } else sec().chords.push(n); link(x.id,n) } });
-  if(all) prefs.view='compose'; render(); const n=a.length, m=c.length, to=label.replace(/^.* to /,'').replace('&amp;','&'); toast([m&&`${m} ${m===1?'chord':'chords'} updated`,n&&`${n} ${n===1?'chord':'chords'} added`].filter(Boolean).join(' and ')+` in ${to}.`,'Undo',acts.undo) }
+  if(all) prefs.view='compose'; render(); const n=a.length, m=c.length; toast([m&&`${m} ${m===1?'chord':'chords'} updated`,n&&`${n} ${n===1?'chord':'chords'} added`].filter(Boolean).join(' and ')+` in ${to}.`,'Undo',acts.undo) }
 // Where you are: at is the place in the path, and stays put while you try out other chords
 const pathAt=()=>mp.path.findIndex(x=>x.id===mp.cur?.id), onPath=()=>pathAt()>=0, nextUp=()=>mp.at!=null?mp.path[mp.at+1]:null;
 function syncPath(){ mp.path=mp.path.map(x=>{ const o=linked(x)?.c, b=mp.base?.[x.id]; if(!o||!b||pSig(x)!==b||pSig(o)===b) return x; mp.base[x.id]=pSig(o); const n={...snap([o])[0],id:x.id}; if(mp.cur?.id===x.id) mp.cur=clone(n); return n });
@@ -551,7 +554,7 @@ const tonBox=v=>`${(v.x-500*v.z).toFixed(1)} ${(v.y-430*v.z).toFixed(1)} ${1000*
 function tonInner(k,play=-1){ const W=tonWalk(k), st=W.st; mp.lap=W.lap; mp.back=W.segs.some(g=>g.back); if(!mp.vw||mp.vk!==kv(k)){ mp.vk=kv(k); tonFit(k,W) } const v=mp.vw; if(play>=0&&st[play]&&(Math.abs(st[play].x-v.x)>440*v.z||Math.abs(st[play].y-v.y)>370*v.z)){ v.x=st[play].x; v.y=st[play].y }
   mp.dn={x:v.x,y:v.y}; const G=tonGrid(k,v,500*v.z+320,430*v.z+320), key=inKeyPcs(k), f=n=>n.toFixed(1), id=p=>f(p.x)+' '+f(p.y), vis=p=>Math.abs(p.x-v.x)<500*v.z+520&&Math.abs(p.y-v.y)<430*v.z+520;
   let li=-1; mp.path.forEach((c,i)=>{ if(chordName(c)===chordName(mp.cur)) li=i }); const c=play>=0?mp.path[play]:mp.cur, tp=mp.tp&&mp.tp.n===chordName(c)?mp.tp:null, me=play>=0?st[play]:tonSpot(c,k,tp||(li>=0?st[li]:st.at(-1))||mp.t0||TON0), own=new Set(me.pts.map(id)), on=q=>own.has(id(q));
-  let s=G.tri.map(t=>{ const x=chordAt(t.id,k), n=chordName(x), inn=triad(t.id).every(p=>key.includes(p)), sel=t.pts.every(on); return `<g class="mn tt${inn?' in':''}${sel?' me':''}${t.id===homeId(k)?' hm':''}${sel&&play>=0?' now':''}" data-act="mapgo" data-v="${t.id}" data-n="${t.id}" data-p="${f(t.x)} ${f(t.y)}" role="button" tabindex="-1" aria-label="${esc(n)}, ${esc(pretty(romanFull(x,k)))}${sel?', selected':''}"><path d="M${t.pts.map(id).join('L')}Z"/><text x="${f(t.x)}" y="${f(t.y+(t.id.at(-1)==='M'?6:13))}">${esc(n)}</text></g>` }).join('');
+  let s=G.tri.map(t=>{ const x=chordAt(t.id,k), n=chordName(x), inn=triad(t.id).every(p=>key.includes(p)), sel=t.pts.every(on); return `<g class="mn tt${inn?' in':''}${sel?' me':''}${t.id===homeId(k)?' hm':''}${sel&&play>=0?' now':''}" data-act="mapgo" data-v="${esc(t.id)}" data-n="${esc(t.id)}" data-p="${f(t.x)} ${f(t.y)}" role="button" tabindex="-1" aria-label="${esc(n)}, ${esc(pretty(romanFull(x,k)))}${sel?', selected':''}"><path d="M${t.pts.map(id).join('L')}Z"/><text x="${f(t.x)}" y="${f(t.y+(t.id.at(-1)==='M'?6:13))}">${esc(n)}</text></g>` }).join('');
   s+=me.pts.flatMap((a,i)=>me.pts.slice(i+1).filter(b=>tdist(a,b)<TS1+2).map(b=>`<path class="tedge${play>=0?' now':''}" d="M${id(a)}L${id(b)}"/>`)).join('');
   // When two chords touch at a single note, the line runs through that note
   const draw=({a,b,n,back},dx=0,dy=0,gh='')=>{ const A={x:a.x+dx,y:a.y+dy}, B={x:b.x+dx,y:b.y+dy}, sh=a.base.filter(p=>b.base.some(q=>id(p)===id(q))), via=sh.length===1&&tdist(sh[0],a)>40&&tdist(sh[0],b)>40?{x:sh[0].x+dx,y:sh[0].y+dy}:null, rev=W.segs.some(g=>id(g.a)===id(b)&&id(g.b)===id(a)), L=tdist(A,B)||1, o=rev&&!via?Math.min(26,L*.18):0, M={x:(A.x+B.x)/2-(B.y-A.y)/L*o*2,y:(A.y+B.y)/2+(B.x-A.x)/L*o*2}, m=via?{x:via.x*.42+B.x*.58,y:via.y*.42+B.y*.58}:{x:(A.x+B.x+2*M.x)/4,y:(A.y+B.y+2*M.y)/4}, F=via||A;
@@ -738,7 +741,7 @@ function drawMoves(){
   cols.forEach((o,i)=>{ o.names=noteNames(o.f,c); const ids=identify(o.f,eKey()), a=ids.find(d=>pc(d.root)===pc(c.root))||ids[0]; o.spell=i?a?chordName(a):'':chordName(c) });
   if(nx){ cols.push({f:nx.frets,names:noteNames(nx.frets,nx),n:'Next',spell:chordName(nx),next:true}) }
   const cell=(o,i,s)=>{ const p=cols[i-1], d=p&&p.f[s]!==o.f[s], by=d&&p.f[s]>=0&&o.f[s]>=0?o.f[s]-p.f[s]:0;
-    return `<td class="${d?'ch':''}${i-1===E.step&&!o.next?' on':''}${o.next?' nx':''}">${o.f[s]<0?'x':`${d&&o.m?.t||''}${o.f[s]} <small>${pretty(o.names[s])}${by?by>0?' ↑':' ↓':''}</small>`}</td>` };
+    return `<td class="${d?'ch':''}${i-1===E.step&&!o.next?' on':''}${o.next?' nx':''}">${o.f[s]<0?'x':`${d?esc(o.m?.t):''}${o.f[s]} <small>${pretty(o.names[s])}${by?by>0?' ↑':' ↓':''}</small>`}</td>` };
   const m=curStep(), left=$('mtab')?.scrollLeft||0;
   $('er').innerHTML=lenRow()+`<label class="f">The path, starting from the shape<input id="epath" value="${esc(pathText(c))}" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="x32010 &gt; x32013 &gt; x32011 &gt; x32010"></label>
   <div class="scroll" id="mtab"><table class="mt"><thead><tr><th></th>${cols.map((o,i)=>o.next?`<th class="nx"><span>${o.n}</span></th>`:`<th><button data-act="step" data-i="${i-1}" aria-pressed="${i-1===E.step}">${o.n}</button></th>`).join('')}</tr></thead><tbody>${[5,4,3,2,1,0].map(s=>`<tr><th>${strName(s)}</th>${cols.map((o,i)=>cell(o,i,s)).join('')}</tr>`).join('')}<tr class="sp"><th></th>${cols.map(o=>`<td class="${o.next?'nx':''}">${esc(o.spell)}</td>`).join('')}</tr></tbody></table></div>
@@ -781,17 +784,24 @@ function drawNames(){
   ${now&&all.length<2?'':`<h3>${now?'Could also be':'These notes make'}</h3><div class="chips">${all.filter(d=>d!==now).map(d=>`<button data-act="rename" data-r="${d.root}" data-t="${d.type}" data-b="${d.bass}">${chordName(d)}${d.note?' '+d.note:''}</button>`).join('')}</div>`}`;
 }
 function autoName(){ const n=E.mode==='find'&&nameShape(E.c.frets,eKey())[0]; if(n) Object.assign(E.c,{root:n.root,type:n.type,bass:n.bass,custom:''}) }
+// Moves follow a chord to a new shape when the same notes can be reached there. Trying several shapes in a row always starts from the moves as last written.
+const shapeOf=c=>JSON.stringify([c.frets,c.moves||[]]);
+function carry(c,x,hold){ const src=hold.now===shapeOf(c)&&hold.tune===TUNING.join()?hold.src:clone(c), n={...c,frets:[...x.frets],fingers:[...x.fingers]}; let lost=0;
+  if(movers(src).length){ const h=hostMoves(src,n); lost=h.lost; if(h.moves) n.moves=h.moves; else delete n.moves } else if(src.moves) n.moves=clone(src.moves);
+  hold.src=src; hold.now=shapeOf(n); hold.tune=TUNING.join(); return {n,lost,was:clone(c)} }
+const lostMsg=n=>`${n===1?'One move doesn’t':n+' moves don’t'} fit this shape and ${n===1?'was':'were'} left out.`;
+function putShape(x){ const {n,lost,was}=carry(E.c,x,E.hold??={}), me=E; delete E.c.moves; Object.assign(E.c,n); if(lost) toast(lostMsg(lost),'Undo',()=>{ if(E===me){ delete E.c.moves; Object.assign(E.c,was); E.base=windowFor(E.c.frets,5).base; drawEditor() } }) }
 function setName(root,type,bass,reshape){
   Object.assign(E.c,{root,type,bass:bass&&pc(bass)!==pc(root)?bass:'',custom:''});
-  if(reshape){ const m=mineFor(E.c)[0]; Object.assign(E.c,m?{frets:[...m.frets],fingers:[...m.fingers]}:bestShape(E.c)); E.base=windowFor(E.c.frets,5).base }
+  if(reshape){ const m=mineFor(E.c)[0]; putShape(m||bestShape(E.c)); E.base=windowFor(E.c.frets,5).base }
   drawEditor();
 }
 function refinger(){ if(E.finger==='auto') E.c.fingers=autoFinger(E.c.frets)||E.c.frets.map((f,i)=>f>0?E.c.fingers[i]||'':'') }
 let press=null;
 function hit(e,svg=$('esvg'),base=E?.base){ const p=new DOMPoint(e.clientX,e.clientY).matrixTransform(svg.getScreenCTM().inverse());
   const s=Math.max(0,Math.min(5,Math.round((p.x-SX)/SG))), r=Math.floor((p.y-TOP)/FH); return {s,f:p.y<TOP-1?0:r>4?null:base+r} }
-$('edg').addEventListener('pointerdown',e=>{ if(e.target.closest('#esvg')){ e.preventDefault(); if(document.activeElement===$('efind')) $('efind').blur(); press=hit(e) } });
-addEventListener('pointerup',e=>{ if(!press||!E) return; const a=press,b=hit(e); press=null; if(a.f==null) return; if(curStep()) return tapStep(a); const {frets,fingers}=E.c;
+$('edg').addEventListener('pointerdown',e=>{ if(e.target.closest('#esvg')){ e.preventDefault(); if(document.activeElement===$('efind')) $('efind').blur(); press={...hit(e),id:e.pointerId} } });
+addEventListener('pointerup',e=>{ if(!press||!E||e.pointerId!==press.id) return; const a=press,b=hit(e); press=null; if(a.f==null) return; if(curStep()) return tapStep(a); const {frets,fingers}=E.c;
   E.touched=true;
   if(a.f===0){ frets[a.s]=frets[a.s]===0?-1:0; fingers[a.s]='' }
   else if(Math.abs(b.s-a.s)>=1&&b.f===a.f){ const [lo,hi]=[Math.min(a.s,b.s),Math.max(a.s,b.s)], g=E.finger==='auto'?'1':E.finger;
@@ -799,7 +809,7 @@ addEventListener('pointerup',e=>{ if(!press||!E) return; const a=press,b=hit(e);
   else if(frets[a.s]===a.f&&(E.finger==='auto'||fingers[a.s]===E.finger)){ frets[a.s]=0; fingers[a.s]='' }
   else { frets[a.s]=a.f; fingers[a.s]=E.finger==='auto'?'':E.finger }
   refinger(); autoName(); drawEditor() });
-addEventListener('pointercancel',()=>{press=null});
+addEventListener('pointercancel',e=>{ if(press?.id===e.pointerId) press=null });
 function finish(){
   const c=E.c; if(!c.frets.some(f=>f>=0)) return toast('Put at least one note in the shape first.');
   const want=$('esave')?.checked; if(E.ctx!=='voicing'&&want) saveVoice(true);
@@ -809,7 +819,7 @@ function finish(){
   else commit(()=>{ delete c.key; sec().chords.push({...c,id:uid()}) });
   if(prefs.view!=='compose') toast(`${chordName(c)} added to ${sec().name||'the section'}.`,'Show',()=>{prefs.view='compose';render()}); close();
 }
-function saveVoice(quiet){ const {root,type,bass,custom,frets,fingers}=E.c, old=E.id||list('voicing').find(v=>tuneKey(v.tuning)===TUNING.join()&&same(v,E.c)&&shapeKey(v)===shapeKey(E.c))?.id; put('voicing',{id:old||uid(),root,type,bass,custom,frets,fingers,tuning:clone(E.tuning||null),label:E.label||''}); if(!quiet) toast(`${chordName(E.c)} saved to my voicings.`) }
+function saveVoice(quiet){ const {root,type,bass,custom,frets,fingers}=E.c, old=E.id||list('voicing').find(v=>tuneKey(v.tuning)===TUNING.join()&&same(v,E.c)&&shapeKey(v)===shapeKey(E.c))?.id; put('voicing',{id:old||uid(),root,type,bass,custom,frets:[...frets],fingers:[...fingers],tuning:clone(E.tuning||null),label:E.label||''}); if(!quiet) toast(`${chordName(E.c)} saved to my voicings.`) }
 function close(){ $('editor').close() }
 $('editor').addEventListener('close',()=>{E=null;press=null;useTuning()});
 
@@ -843,13 +853,14 @@ if(SOLO) dl={save:async({filename,data})=>{ const b=data instanceof Blob?data:ne
 function tuneSheet(){ const t=song.tuning?.notes||STD;
   sheet(`<div class="stack"><div class="row"><h2 class="grow">Custom tuning</h2><button data-act="shut">Close</button></div><div class="six">${t.map((m,i)=>`<label class="f">${['6th, low','5th','4th','3rd','2nd','1st, high'][i]}<select id="ct${i}">${Array.from({length:15},(_,k)=>STD[i]-8+k).map(n=>`<option value="${n}" ${n===m?'selected':''}>${pretty(SHARP[n%12])}${n===STD[i]?' (standard)':n<STD[i]?` (${STD[i]-n} down)`:` (${n-STD[i]} up)`}</option>`).join('')}</select></label>`).join('')}</div><button class="pri" data-act="tuneset">Use this tuning</button></div>`) }
 function setSongTuning(t){
-  const old=song.tuning||null, was=old?.notes||STD, now=t?.notes||STD, all=()=>song.sections.flatMap(s=>s.chords);
+  const sid=song.id, old=song.tuning||null, was=old?.notes||STD, now=t?.notes||STD, all=()=>song.sections.flatMap(s=>s.chords);
   const lost=new Set(all().filter(c=>fits(c.frets,c)).map(c=>c.id));
   commit(()=>{ if(t) song.tuning=t; else delete song.tuning });
   for(const c of all()) if(fits(c.frets,c)) lost.delete(c.id);
   const n=lost.size; if(!n) return toast(`Tuning is now ${tuneName(t)}.`);
-  toast(`Tuning is now ${tuneName(t)}. ${n} chord${n===1?'':'s'} kept the old fingering and now sound${n===1?'s':''} different.`,'Find new shapes',()=>commit(()=>{
-    for(const s of song.sections) s.chords=s.chords.map(c=>lost.has(c.id)?{...c,...reshape(c,0,was)}:c.moves?{...c,moves:shiftMoves(c.moves,i=>was[i]-now[i])}:c) })); }
+  toast(`Tuning is now ${tuneName(t)}. ${n} chord${n===1?'':'s'} kept the old fingering and now sound${n===1?'s':''} different.`,'Find new shapes',()=>{ if(song.id!==sid) return; const gone=all().reduce((k,c)=>k+offNeck(c,i=>was[i]-now[i]),0); commit(()=>{
+    for(const s of song.sections) s.chords=s.chords.map(c=>lost.has(c.id)?{...c,...reshape(c,0,was)}:c.moves?{...c,moves:shiftMoves(c.moves,i=>was[i]-now[i])}:c) });
+    if(gone) toast(`${gone===1?'One moved note':gone+' moved notes'} didn’t fit on the neck in this tuning and ${gone===1?'was':'were'} left out.`,'Undo',acts.undo) }); }
 function addProg(p,fresh){
   commit(()=>{ if(fresh){ song.sections.push(newSec(freeName())); prefs.sec=song.sections.length-1 }
     const s=sec(), k=endKey(s), pk=progKey(p,k), cs=progChords(p,pk);
@@ -857,13 +868,15 @@ function addProg(p,fresh){
     s.chords.push(...cs) }); prefs.view='compose'; render(); toast(`${p.name} added to ${sec().name||'the section'}.`) }
 // Verse, Verse 2, Verse 3
 function nextName(name){ const base=(name||'').replace(/\s+\d+$/,'')||'Section', have=song.sections.map(s=>s.name); let n=2; while(have.includes(`${base} ${n}`)) n++; return `${base} ${n}` }
+// Says which moves a key change had to leave out, if any
+const freshLost=()=>{ lostMoves.n=0; lostMoves.in=[] }, lostText=()=>{ const n=lostMoves.n, on=[...new Set(lostMoves.in)]; freshLost(); return n?`${n===1?'One move':n+' moves'} on ${joinAnd(on)} didn’t fit on the neck and ${n===1?'was':'were'} left out.`:'' };
 function dupSection(how,key){
   const from=sec(), s=clone(from); s.id=uid(); s.name=nextName(from.name); s.chords.forEach(c=>c.id=uid()); freshPlaces(s.chords);
   if(how==='chords'){ s.note=''; s.chords.forEach(c=>{ delete c.moves }) }
-  if(how==='key'){ const d=mod(pc(key.root)-pc(secKey(from).root)); let k=key; s.key=key;
-    if(d) s.chords=s.chords.map(c=>{ if(c.key) k={root:cleanKey(spellInKey(pc(c.key.root)+d,C0),c.key.mode),mode:c.key.mode}; return {...transposeChord(c,d,k),...(c.key?{key:k}:{})} }) }
+  let gone=''; if(how==='key'){ freshLost(); const d=mod(pc(key.root)-pc(secKey(from).root)); let k=key; s.key=key;
+    if(d) s.chords=s.chords.map(c=>{ if(c.key) k={root:cleanKey(spellInKey(pc(c.key.root)+d,C0),c.key.mode),mode:c.key.mode}; return {...transposeChord(c,d,k),...(c.key?{key:k}:{})} }); gone=lostText() }
   shut(); stop(); commit(()=>{ song.sections.splice(prefs.sec+1,0,s); prefs.sec++ },{quiet:1,label:how==='key'?'in '+pretty(kv(key)):how==='chords'?'without moves':''});
-  toast(`${s.name} added${how==='key'?' in '+pretty(kv(key)):how==='chords'?' with chords only':''}.`,'Undo',acts.undo);
+  toast(`${s.name} added${how==='key'?' in '+pretty(kv(key)):how==='chords'?' with chords only':''}.${gone?' '+gone:''}`,'Undo',acts.undo);
 }
 function dupTile(i){ use('dup'); commit(()=>{ const c=clone(sec().chords[i]); delete c.key; sec().chords.splice(i+1,0,{...c,id:uid()}) }) }
 function freeName(){ const have=song.sections.map(s=>s.name); return ['Verse','Chorus','Bridge','Intro','Closing','Section A','Section B','Section C'].find(n=>!have.includes(n))||'Section '+(have.length+1) }
@@ -871,8 +884,8 @@ function moveKey(scope,to){
   const s=sec(), from=scope==='song'?song.key:secKey(s), target=to||song.key, d=mod(pc(target.root)-pc(from.root));
   const secs=scope==='song'?song.sections.filter(x=>!x.key):[s], has=secs.some(x=>x.chords.length);
   commit(()=>{ if(scope==='song') song.key=to; else s.key=to });
-  if(d&&has) toast(`Key is now ${pretty(kv(target))}. The chords stayed the same.`,'Move chords too',()=>commit(()=>{
-    for(const x of secs){ let k=target; x.chords=x.chords.map(c=>{ if(c.key) k={root:cleanKey(spellInKey(pc(c.key.root)+d,C0),c.key.mode),mode:c.key.mode}; return {...transposeChord(c,d,k),...(c.key?{key:k}:{})} }) } },{quiet:1,label:'in '+pretty(kv(target))}));
+  if(d&&has) toast(`Key is now ${pretty(kv(target))}. The chords stayed the same.`,'Move chords too',()=>{ if(!secs.every(x=>song.sections.includes(x))) return; freshLost(); commit(()=>{
+    for(const x of secs){ let k=target; x.chords=x.chords.map(c=>{ if(c.key) k={root:cleanKey(spellInKey(pc(c.key.root)+d,C0),c.key.mode),mode:c.key.mode}; return {...transposeChord(c,d,k),...(c.key?{key:k}:{})} }) } },{quiet:1,label:'in '+pretty(kv(target))}); const gone=lostText(); if(gone) toast(gone,'Undo',acts.undo) });
 }
 
 // ---- Share one song as a file, and bring one in as a new copy ----
@@ -882,7 +895,7 @@ function shareSheet(id){ const s=items[id]?.data; if(!s) return; const recs=recs
   sheet(`<div class="stack"><div class="row"><h2 class="grow">Share ${esc(s.title)||'Untitled song'}</h2><button data-act="shut">Close</button></div><p>This makes a file you can send by AirDrop, Messages or email. The other person opens it in Chord Composer with Songs, then Bring in a song. Your song stays as it is.</p>
   ${notes?'<label class="ck"><input type="checkbox" id="shnotes"> Include my comments</label>':''}${recs.length?`<label class="ck"><input type="checkbox" id="shrecs"> Include ${plural(recs.length,'recording')} (${mb<.1?'under 0.1':mb.toFixed(1)} MB)</label>`:''}
   <p class="sm">The file has the chords, moves, sections and themes.${notes||recs.length?` Your ${notes&&recs.length?'comments and recordings are':notes?'comments are':'recordings are'} left out unless you tick them.`:''}</p><div class="row"><button class="pri" data-act="songsend" data-id="${esc(id)}">Share the file</button><button data-act="songs">Back to Songs</button></div></div>`) }
-async function sendSong(id){ const s=clone(items[id].data), notes=$('shnotes')?.checked, recs=$('shrecs')?.checked?recsOf(id):[], out=[]; delete s.example; delete s.draft; delete s.fresh;
+async function sendSong(id){ if(!items[id]?.data) return shut(); const s=clone(items[id].data), notes=$('shnotes')?.checked, recs=$('shrecs')?.checked?recsOf(id):[], out=[]; delete s.example; delete s.draft; delete s.fresh;
   if(!notes){ s.note=''; for(const x of s.sections) x.note='' }
   if(recs.length) toast('Getting the recordings ready…');
   let bad=0; for(const d of recs) try{ const b=await getAudio(d); out.push({name:d.name,at:d.at,dur:d.dur,type:b.type||d.type,sec:s.sections.findIndex(x=>x.id===d.sec),b64:await asText(b)}) }catch{ bad++ }
@@ -890,25 +903,37 @@ async function sendSong(id){ const s=clone(items[id].data), notes=$('shnotes')?.
   try{ await dl.save({filename:`${name} - Chord Composer.json`,data:new Blob([JSON.stringify({app:'chord-composer-song',v:1,song:s,recs:out})],{type:'application/json'})}); toast(`${s.title||'Untitled song'} is ready to share.${bad?` ${plural(bad,'recording')} couldn’t be included.`:''}`) }
   catch(e){ if(e?.code!=='declined') toast('The song couldn’t be shared.') } }
 // A shared file comes from someone else, so the song is rebuilt from the parts the app knows, with new ids throughout
-function readSong(x){ const str=(v,n=80)=>typeof v==='string'?v.slice(0,n):'', num=(v,a,b,d)=>Number.isFinite(+v)&&v!==null&&v!==''?Math.min(b,Math.max(a,+v)):d, arr=(v,n)=>Array.isArray(v)?v.slice(0,n):[], note=v=>/^[A-G](#|b)?$/.test(v)?v:'', ids={}, nid=v=>ids['_'+v]??=uid();
-  const key=k=>k&&note(k.root)&&['major','minor'].includes(k.mode)?{root:k.root,mode:k.mode}:null, fing=v=>/^[1-4T]$/.test(v)?String(v):'';
-  const move=m=>{ const d={}, g={}; for(let i=0;i<6;i++){ if(Number.isInteger(m?.d?.[i])&&m.d[i]>=-1&&m.d[i]<=NECK) d[i]=m.d[i]; if(fing(m?.g?.[i])) g[i]=fing(m.g[i]) } return {at:m?.at!==''&&Number.isFinite(+m?.at)?m.at===null?'':String(+m.at):'',t:typeof m?.t==='string'&&Object.hasOwn(TECH,m.t)?m.t:'',d,g} };
-  const chord=c=>{ if(!c||!note(c.root)||!Object.hasOwn(T,c.type)||!Array.isArray(c.frets)||c.frets.length!==6||!c.frets.every(f=>Number.isInteger(f)&&f>=-1&&f<=NECK)) throw 0;
-    const o={root:c.root,type:c.type,bass:note(c.bass),custom:str(c.custom,40),frets:[...c.frets],fingers:Array.from({length:6},(_,i)=>fing(c.fingers?.[i]))}, m=arr(c.moves,64).map(move), b=num(c.beats,.25,96,0); if(m.length) o.moves=m; if(b) o.beats=b; return o };
-  if(!x||!Array.isArray(x.sections)||!x.sections.length) throw 0;
-  const themes=arr(x.themes,60).map(t=>({id:nid(t.id),name:str(t.name),c:Math.round(num(t.c,0,99,0)),versions:arr(t.versions,60).map(v=>({id:nid(v.id),n:Math.round(num(v.n,1,999,1)),label:str(v.label),chords:arr(v.chords,200).map(chord)}))})).filter(t=>t.versions.length);
+const str=(v,n=80)=>typeof v==='string'?v.slice(0,n):'', num=(v,a,b,d)=>typeof v==='number'&&Number.isFinite(v)||typeof v==='string'&&v.trim()&&Number.isFinite(+v)?Math.min(b,Math.max(a,+v)):d, arr=(v,n)=>Array.isArray(v)?v.slice(0,n):[], note=v=>/^[A-G](#|b)?$/.test(v)?v:'';
+const cleanKeyOf=k=>k&&note(k.root)&&['major','minor'].includes(k.mode)?{root:k.root,mode:k.mode}:null, cleanFing=v=>/^[1-4T]$/.test(v)?String(v):'';
+function cleanMove(m){ const d={}, g={}; for(let i=0;i<6;i++){ const f=m?.d?.[i]; if(f!=null&&f!==''&&Number.isInteger(+f)&&+f>=-1&&+f<=NECK) d[i]=+f; const x=m?.g?.[i]; if(x===''||cleanFing(x)) g[i]=cleanFing(x) }
+  return {at:m?.at==null||m.at===''||!(num(m.at,0,1000,0)>=1)?'':String(+m.at),t:typeof m?.t==='string'&&Object.hasOwn(TECH,m.t)?m.t:'',d,g} }
+function cleanChord(c){ if(!c||!note(c.root)||!Object.hasOwn(T,c.type)||!Array.isArray(c.frets)||c.frets.length!==6||!c.frets.every(f=>Number.isInteger(f)&&f>=-1&&f<=NECK)) throw Error('chord');
+  const o={root:c.root,type:c.type,bass:note(c.bass),custom:str(c.custom),frets:[...c.frets],fingers:Array.from({length:6},(_,i)=>cleanFing(c.fingers?.[i]))}, m=arr(c.moves,64).map(cleanMove), b=Math.round(num(c.beats,0,400,0)*2)/2; if(m.length) o.moves=m; if(b) o.beats=b; return o }
+function cleanTuning(t){ if(!t||!Array.isArray(t.notes)||t.notes.length!==6||!t.notes.every(n=>Number.isInteger(n)&&n>=20&&n<=90)) return null; const k=TUNINGS.find(y=>y.id===t.id&&y.notes.join()===t.notes.join()); return k?k.id==='std'?null:clone(k):{id:'custom',name:'Custom',notes:[...t.notes],shift:0} }
+// keep: true for the person's own backup, where ids stay; a song shared by someone else gets new ones
+function readSong(x,keep=false){ const ids=Object.create(null), nid=v=>keep&&okId(v)?v:ids['_'+v]??=uid(), own=v=>keep&&okId(v)?v:uid();
+  if(!x||!Array.isArray(x.sections)||!x.sections.length) throw Error('song');
+  const themes=arr(x.themes,200).filter(t=>t&&typeof t==='object').map(t=>({id:nid(t.id),name:str(t.name,200),c:Math.round(num(t.c,0,99,0)),versions:arr(t.versions,200).filter(v=>v&&typeof v==='object').map(v=>({id:nid(v.id),n:Math.round(num(v.n,1,999,1)),label:str(v.label,200),chords:arr(v.chords,500).map(cleanChord)}))})).filter(t=>t.versions.length);
   const placed=(t,v)=>themes.some(a=>a.id===nid(t)&&a.versions.some(b=>b.id===nid(v)));
-  const o={id:uid(),title:str(x.title,120),key:key(x.key)||{...C0},tempo:Math.round(num(x.tempo,30,240,84)),note:str(x.note,20000),sections:x.sections.slice(0,100).map(s=>({id:uid(),name:str(s.name),key:key(s.key),repeat:Math.round(num(s.repeat,1,8,1)),note:str(s.note,20000),chords:arr(s.chords,500).map(c=>{ const n={id:uid(),...chord(c)}, k=key(c.key); if(k) n.key=k; if(c.th&&placed(c.th.t,c.th.v)) n.th={i:nid(c.th.i),t:nid(c.th.t),v:nid(c.th.v)}; return n })}))};
-  if(themes.length) o.themes=themes; if(/^\d{1,2}\/(2|4|8)$/.test(x.time)&&parseInt(x.time)) o.time=x.time;
-  const t=x.tuning; if(t&&Array.isArray(t.notes)&&t.notes.length===6&&t.notes.every(n=>Number.isInteger(n)&&n>=20&&n<=90)){ const k=TUNINGS.find(y=>y.id===t.id&&y.notes.join()===t.notes.join()); if(k?.id!=='std') o.tuning=k?clone(k):{id:'custom',name:'Custom',notes:[...t.notes],shift:0} }
+  const o={id:own(x.id),title:str(x.title,300),key:cleanKeyOf(x.key)||{...C0},tempo:Math.round(num(x.tempo,30,240,84)),note:str(x.note,200000),sections:x.sections.slice(0,300).map(s=>{ if(!s||typeof s!=='object') throw Error('section'); return {id:own(s.id),name:str(s.name,200),key:cleanKeyOf(s.key),repeat:Math.round(num(s.repeat,1,8,1)),note:str(s.note,200000),chords:arr(s.chords,2000).map(c=>{ const n={id:own(c?.id),...cleanChord(c)}, k=cleanKeyOf(c.key); if(k) n.key=k; if(c.th&&placed(c.th.t,c.th.v)) n.th={i:nid(c.th.i),t:nid(c.th.t),v:nid(c.th.v)}; return n })} })};
+  if(themes.length) o.themes=themes; if(METERS.includes(x.time)) o.time=x.time; const t=cleanTuning(x.tuning); if(t) o.tuning=t; if(keep&&x.example) o.example=true;
   return o }
-function bringSheet(d){ const s=readSong(d.song), recs=(Array.isArray(d.recs)?d.recs:[]).slice(0,100).filter(a=>typeof a?.b64==='string'&&/^audio\//.test(a.type)); incoming={s,recs};
+// Everything from a backup or the online copy is rebuilt from the parts the app knows. Anything unreadable throws and is skipped.
+function cleanItem(kind,x,id){ if(!x||typeof x!=='object'||!okId(id)) throw Error('item');
+  if(kind==='song') return {...readSong(x,true),id};
+  if(kind==='voicing') return {id,...cleanChord(x),tuning:cleanTuning(x.tuning),label:str(x.label,200)};
+  if(kind==='prog'){ const mode=x.mode==='minor'?'minor':'major', o={id,name:str(x.name,200),num:str(x.num,4000),mode,tag:str(x.tag,200)}, key=cleanKeyOf(x.key); if(Array.isArray(x.cs)&&x.cs.length&&key) Object.assign(o,{cs:arr(x.cs,500).map(cleanChord),key,tuning:cleanTuning(x.tuning)}); else if(!parseProg(o.num,{root:'C',mode}).length||parseProg(o.num,{root:'C',mode}).some(c=>!c)) throw Error('prog'); return o }
+  if(kind==='rec'){ if(!okId(x.song)) throw Error('rec'); return {id,song:x.song,name:str(x.name,200)||'Recording',at:num(x.at,0,8e15,Date.now()),dur:num(x.dur,0,86400,0),type:cleanType(x.type)||'audio/mp4',size:num(x.size,0,1e9,0),sec:okId(x.sec)?x.sec:'',n:Math.round(num(x.n,0,1000,0)),up:!!x.up} }
+  throw Error('kind') }
+const cleanType=t=>{ const m=String(t||'').split(';')[0].trim().toLowerCase(); return /^audio\/[a-z0-9.+-]{1,40}$/.test(m)?m:'' }, MAXREC=30e6, MAXIN=200e6;
+function readAudio(a,type){ if(typeof a?.b64!=='string'||a.b64.length>MAXREC*1.4) throw Error('audio'); const t=cleanType(a.type||type||'audio/mp4'); if(!t) throw Error('type'); const bin=atob(a.b64), u=new Uint8Array(bin.length); if(!u.length) throw Error('empty'); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return new Blob([u],{type:t}) }
+function bringSheet(d){ const s=readSong(d.song), recs=(Array.isArray(d.recs)?d.recs:[]).slice(0,100).filter(a=>typeof a?.b64==='string'&&a.b64&&cleanType(a.type)); incoming={s,recs};
   const was=s.title||'Untitled song', have=list('song').map(x=>x.title||'Untitled song'); let t=was, n=1; while(have.includes(t)) t=`${was} (shared${n++>1?' '+(n-1):''})`; s.title=t;
   const notes=!!(s.note||s.sections.some(x=>x.note));
   sheet(`<div class="stack"><div class="row"><h2 class="grow">Bring in this song?</h2><button data-act="shut">Cancel</button></div><div class="take"><h3>${esc(was)}</h3><p>${pretty(kv(s.key))}, ${esc(s.time||'4/4')}, ${s.tempo} bpm, ${esc(tuneName(s.tuning))}${s.tuning?'':' tuning'}</p><p>${s.sections.map(x=>`${esc(x.name)||'Untitled'}: ${plural(x.chords.length,'chord')}`).join('<br>')}</p>${notes||recs.length?`<p>Comes with ${[notes?'comments':'',recs.length?plural(recs.length,'recording'):''].filter(Boolean).join(' and ')}.</p>`:''}</div>
   <p class="sm">${t!==was?`You already have a song with this name, so this one will be called ${esc(t)}. `:''}It’s added as a new song. Nothing you have is changed.</p><div class="row"><button class="pri" data-act="bringadd">Add to my songs</button></div></div>`) }
 async function bringAdd(){ if(!incoming) return; const {s,recs}=incoming; incoming=null; stop(true); put('song',s); let bad=0;
-  for(const a of recs) try{ const bin=atob(a.b64), u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); const id=uid(), b=new Blob([u],{type:a.type}); await keepAudio(id,b); put('rec',{id,song:s.id,name:String(a.name||'Recording').slice(0,80),at:Number.isFinite(a.at)?a.at:Date.now(),dur:Number.isFinite(a.dur)?a.dur:0,type:b.type,size:b.size,sec:s.sections[a.sec]?.id||'',n:0,up:false}) }catch{ bad++ }
+  for(const a of recs) try{ const id=uid(), b=readAudio(a); await keepAudio(id,b); put('rec',{id,song:s.id,name:String(a.name||'Recording').slice(0,80),at:Number.isFinite(a.at)?a.at:Date.now(),dur:num(a.dur,0,86400,0),type:b.type,size:b.size,sec:s.sections[a.sec]?.id||'',n:0,up:false}) }catch{ bad++ }
   shut(); openSong(s); prefs.view='compose'; render(); sendAudio(); toast(`${s.title} added to your songs.${bad?` ${plural(bad,'recording')} couldn’t be read.`:''}`) }
 
 // ---- Taps ----
@@ -916,7 +941,7 @@ const find=id=>[...list('prog'),...PROGS].find(p=>p.id===id);
 const acts={
   recs:()=>recSheet(),recstart:()=>startRec(),recstop:()=>stopRec(),recadd:()=>$('recfile').click(),recplay:d=>playRec(d.id),recsave:d=>saveRec(d.id),
   recdel:d=>{ if(askDel!==d.id){ askDel=d.id; return recSheet() } askDel=null; dropRec(d.id); recSheet(); render() },
-  hearsong:d=>{ if(d.id!==song.id){ openSong(items[d.id].data); render() } recSheet(); playRec(recsOf(song.id)[0].id) },
+  hearsong:d=>{ if(!recsOf(d.id).length||!items[d.id]?.data) return; if(d.id!==song.id){ openSong(items[d.id].data); render() } recSheet(); playRec(recsOf(song.id)[0].id) },
   pbars:()=>{prefs.bars=prefs.bars===false;render()},
   len:d=>{ const m=meter(song.time), b=beatsOf(E.c,m), v=d.v?+d.v:d.d>0?Math.floor(b)+1:Math.ceil(b)-1; if(v<1||v>m.n*8) return; if(v===m.n) delete E.c.beats; else E.c.beats=v; drawEditor() },
   notes:()=>{prefs.notes=!prefs.notes;render()},pmoves:()=>{prefs.pm=prefs.pm===false;render()},pnotes:()=>{prefs.pn=prefs.pn===false;render()},
@@ -950,10 +975,10 @@ const acts={
   pbsave:()=>{ if(!preview()) return toast('Add numerals the app can read first.'); put('prog',{id:uid(),name:pb.name.trim()||'My progression',num:splitNumerals(pb.num).join(' '),mode:$('pbmode').value,tag:''}); pb={name:'',num:'',mode:null}; stop(true); render(); toast('Progression saved.') },
   listen:()=>strum(E.c),cancel:close,done:finish,finger:d=>{E.finger=d.v;if(d.v==='auto')refinger();drawEditor()},
   win:d=>{E.base=Math.max(1,Math.min(NECK-4,E.base+ +d.d));drawEditor()},
-  slide:d=>{ const n=+d.d,c=E.c,shut=!c.frets.includes(0); if(c.moves) c.moves=shiftMoves(c.moves,()=>n); c.frets=c.frets.map(f=>f>0?f+n:f); if(shut){ c.root=spellInKey(pc(c.root)+n,eKey()); if(c.bass) c.bass=spellInKey(pc(c.bass)+n,eKey()); c.custom='' } E.touched=true; E.base=windowFor(c.frets,5).base; drawEditor() },
+  slide:d=>{ const n=+d.d,c=E.c,shut=!c.frets.includes(0); if(c.moves){ const was=clone(c.moves), k=moveNotes(was); c.moves=shiftMoves(was,()=>n); const gone=k-moveNotes(c.moves); if(gone){ const old=clone({...c,moves:was}), base=E.base, me=E; toast(`${gone===1?'One moved note':gone+' moved notes'} can’t go any ${n<0?'lower':'higher'}, so ${gone===1?'it was':'they were'} left out.`,'Undo',()=>{ if(E===me){ Object.assign(E.c,old); E.base=base; drawEditor() } }) } } c.frets=c.frets.map(f=>f>0?f+n:f); if(shut){ c.root=spellInKey(pc(c.root)+n,eKey()); if(c.bass) c.bass=spellInKey(pc(c.bass)+n,eKey()); c.custom='' } E.touched=true; E.base=windowFor(c.frets,5).base; drawEditor() },
   clear:()=>{E.c.frets=[-1,-1,-1,-1,-1,-1];E.c.fingers=['','','','','',''];E.touched=true;drawEditor()},
   setname:d=>setName(d.r,d.t,d.b,true),rename:d=>setName(d.r,d.t,d.b,false),
-  pick:d=>{const s=E.list[d.i];E.c.frets=[...s.frets];E.c.fingers=[...s.fingers];E.touched=false;E.base=windowFor(s.frets,5).base;drawEditor()},
+  pick:d=>{const s=E.list[d.i];if(!s) return;putShape(s);E.touched=false;E.base=windowFor(s.frets,5).base;drawEditor()},
   savevoice:()=>{saveVoice();drawEditor()},deltile:()=>{const i=E.i;close();removeTile(i)},duptile:()=>{const i=E.i,c=clone(E.c);delete c.key;close();commit(()=>sec().chords.splice(i+1,0,{...c,id:uid()}))},
   delvoice:()=>{const v=items[E.id].data;del(E.id);close();render();toast('Voicing deleted.','Undo',()=>{put('voicing',v);render()})},
   voiceadd:()=>{const c=clone(E.c);close();delete c.label;delete c.tuning;commit(()=>sec().chords.push({...c,id:uid()}));toast(`${chordName(c)} added to ${sec().name||'the section'}.`)},
@@ -972,7 +997,7 @@ const acts={
   secdel:()=>{shut();stop();commit(()=>{song.sections.splice(prefs.sec,1);prefs.sec=Math.max(0,prefs.sec-1)});toast('Section deleted.','Undo',acts.undo)},
   mapset:d=>{prefs.map=d.v;mp.to=false;mp.routes=null;mp.mv=null;stop(true);render()},mapgo:d=>{ mp.tp=d.p&&!mp.to?{n:chordName(chordAt(d.v,mapKey())),x:+d.p.split(' ')[0],y:+d.p.split(' ')[1]}:null; mapGo(d.v) },tzoom:d=>{ mp.vw.z=Math.min(2.4,Math.max(.7,mp.vw.z*+d.d)); tonDraw() },tzhome:()=>{ mp.vw=null; tonDraw() },fnt:d=>{prefs.fnt=d.v;stop(true);render()},hto:d=>{ mp.cmp=clone(mp.tos[+d.i]); stop(true); render(); ckPair([mp.cur,mp.cmp]) },mapnear:d=>{ mp.to=false; mapTap(mp.near[+d.i]) },mapchip:d=>{ if(prefs.map==='clock'&&prefs.ck==='path') prefs.ck='chord'; goPath(+d.i) },maphear:()=>{stop(true);strum(mp.cur)},
   mapadd:()=>{ stop(true); if(!mp.path.length) mp.t0=mp.tp; mp.tp=null; layPath([...mp.path,{...clone(mp.cur),id:pathId(mp.cur)}],true); mp.cur=clone(mp.path.at(-1)); render(); document.querySelector('#mpath .mchips')?.lastElementChild.scrollIntoView({block:'nearest',inline:'end'}); if(prefs.map==='clock') toast(`${chordName(mp.cur)} added to your path.`,'See whole path',seePath) },mapundo:()=>{stop(true);mp.path=mp.hist.pop()||[];{const p=mp.path[pathAt()]; if(p) mp.cur=clone(p)} mp.routes=null;mp.note='';render()},mapclear:()=>{stop(true);layPath([]);render()},
-  mapshape:()=>{ const c=mp.cur, l=shapesFor(c), i=l.findIndex(x=>x.frets.join()===c.frets.join()), s=l[(i+1)%l.length]; if(s) { const on=onPath(), id=on?c.id:uid(); if(!on&&mp.src?.[c.id]){ mp.src[id]=mp.src[c.id]; mp.base[id]=mp.base[c.id] } const n={id,root:c.root,type:c.type,bass:c.bass,custom:'',frets:[...s.frets],fingers:[...s.fingers]}; putPath(n); mapTap(n) } },
+  mapshape:()=>{ const c=mp.cur, l=shapesFor(c), i=l.findIndex(x=>x.frets.join()===c.frets.join()), s=l[(i+1)%l.length]; if(s) { const on=onPath(), id=on?c.id:uid(); if(!on&&mp.src?.[c.id]){ mp.src[id]=mp.src[c.id]; mp.base[id]=mp.base[c.id] } const {n:x,lost}=carry(c,s,mp.hold?.id===c.id?mp.hold:mp.hold={}), n={...x,id}, was=clone(c); mp.hold.id=id; putPath(n); mapTap(n); if(lost) toast(lostMsg(lost),'Undo',()=>{ if(mp.cur?.id===id){ const o={...was,id}; putPath(o); mapTap(o) } }) } },
   mapto:()=>{mp.to=!mp.to;render()},maproute:d=>{ stop(true); mp.ri=+d.i; layRoute(); render(); playMap() },mapplay:()=>playing?stop(true):playMap(),
   mapuse:()=>savePath(),mapins:()=>insertChord(mp.cur),ckins:()=>insertChord(mp.cmp),beins:d=>insertChord(mp.bet[+d.i]),behear:d=>{ mp.cmp=clone(mp.bet[+d.i]); mp.mv=null; stop(true); render(); ckPair([mp.path[mp.at],mp.cmp,nextUp()]) },
   mapsave:()=>{ const p=mp.path, a=chordName(p[0]), b=chordName(p.at(-1)); saveProg(`${MAPNAMES[prefs.map]} path, ${a} to ${b}`,p,mapKey(),'From a map'); toast('Saved to my progressions.','Show',acts.toprogs) },
@@ -993,11 +1018,11 @@ const acts={
     if(!mp.path.length||mp.sid!==song.id||!pending()) traceMap('s:'+prefs.sec); let i=mp.path.findIndex(x=>mp.src?.[x.id]===t.id); if(i>=0){ mp.cmp=null; return goPath(i,true) }
     mp.cur={...snap([t])[0],id:uid()}; link(mp.cur.id,t); mp.cmp=null; mp.mv=null; mp.at=null; const nx=sec().chords[+d.i+1]; if(nx&&chordName(nx)!==chordName(t)){ mp.cmp={...snap([nx])[0],id:uid()}; link(mp.cmp.id,nx) } stop(true); render() },
   kadd:()=>{ stop(true); K.cs=[...K.cs,uns(K.r,K.t)]; kEdit() },kback:()=>{ stop(true); K.cs=K.cs.slice(0,-1); kEdit() },kclear:()=>{ stop(true); K.cs=[]; kEdit() },ksec:d=>{ stop(true); kLoad(d.v); render() },
-  kplay:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); const x=kres[+d.i], cs=(K.cs.length>12?K.cs.slice(-8):K.cs).map(c=>c.frets?clone(c):voiced(c)), end=nearShape(uns(x.k.root,x.k.mode==='major'?'maj':'m'),cs.at(-1)), was=b.textContent; playSection([...cs,end],null,$('kc-'+d.i)); b.textContent='Stop'; b.dataset.t=was },
+  kplay:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); const x=kres[+d.i], cs=(K.cs.length>12?K.cs.slice(-8):K.cs).map(c=>c.frets?clone(c):voiced(c)), end=nearShape(uns(x.k.root,x.k.mode==='major'?'maj':'m'),cs.at(-1)), was=b.textContent; playSection([...cs,end],null,$('kc-'+d.i)); if(playing) b.textContent='Stop'; b.dataset.t=was },
   kset:d=>{ const k=kres[+d.i].k, all=K.src==='all', x=song.sections.find(s=>'s:'+s.id===K.src); stop(true); commit(()=>{ if(all) song.key={...k}; else x.key=kv(k)===kv(song.key)?null:{...k} }); toast(`${all?'The song':x.name||'The section'} is now in ${pretty(kv(k))}. The chords stayed the same.`,'Undo',acts.undo) },
   rcpick:d=>{ const k=modeKey(), i=+d.i, r=recolor(k,mp.mode).rows.find(r=>r.name===d.n); mp.rc.pick[d.n]=i; stop(true); render(); strum(i<0?r.c:nearShape(r.l[i].x,r.c)) },
-  rcwas:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); stop(true); b.classList.add('pl'); b.dataset.t=b.textContent; playSection(modeSec().chords,null,$('rcout')); b.textContent='Stop' },
-  rcnew:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); stop(true); b.classList.add('pl'); b.dataset.t=b.textContent; playSection(recolor(modeKey(),mp.mode).after.map(x=>x.c),null,$('rcout')); b.textContent='Stop' },
+  rcwas:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); stop(true); b.classList.add('pl'); b.dataset.t=b.textContent; playSection(modeSec().chords,null,$('rcout')); if(playing) b.textContent='Stop' },
+  rcnew:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); stop(true); b.classList.add('pl'); b.dataset.t=b.textContent; playSection(recolor(modeKey(),mp.mode).after.map(x=>x.c),null,$('rcout')); if(playing) b.textContent='Stop' },
   rcuse:()=>{ const s=modeSec(), m=mp.mode, l=recolor(modeKey(),m).after, n=l.filter(x=>x.on).length; stop(true); commit(()=>{ s.chords=l.map(x=>x.c) },{quiet:1,label:MODES[m][0]}); toast(`${n} ${n===1?'chord':'chords'} changed in ${s.name||'the section'}.`,'Undo',acts.undo) },
   rccopy:()=>{ const s=modeSec(), m=mp.mode, l=recolor(modeKey(),m).after, i=song.sections.indexOf(s), n=clone(s); n.id=uid(); n.name=`${s.name||'Section'} ${MODES[m][0]}`; n.chords=l.map(x=>({...clone(x.c),id:uid()})); freshPlaces(n.chords); stop(true); commit(()=>{ song.sections.splice(i+1,0,n); prefs.sec=i+1; mp.msec=n.id },{quiet:1,label:MODES[m][0]}); toast(`${n.name} added after ${s.name||'the section'}.`,'Undo',acts.undo) },
   cmhear:d=>{ const x=mp.cmv[+d.i], c=clone(x.c); c.moves=[{d:{[x.s]:x.f},g:{}},...lastStep(c,x)]; stop(true); x.lead&&x.nx?ckPair([c,x.nx]):strum(c) },
@@ -1006,15 +1031,15 @@ const acts={
   mokey:()=>{ stop(true); K.src='s:'+modeSec().id; K.song=song.id; prefs.lib='key'; render() },
   secsaveprog:()=>{const x=sec();saveProg(`${song.title||'Untitled song'}, ${x.name||'section'}`,x.chords,secKey(x),'From a song');shut();toast('Saved to my progressions.','Show',acts.toprogs)},
   thsave:()=>{const x=runOf(thHere),t=themeOf(x.t);saveProg(`${verName(t,verOf(x.t,x.v))}, ${song.title||'Untitled song'}`,x.cs,keyAt(x.s,x.a),'Theme');shut();toast('Theme saved to my progressions.','Show',acts.toprogs)},
-  progplay:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); const p=find(d.id), el=$('pg-'+d.id); playSection(progChords(p,progKey(p,endKey(sec()))),null,el); b.textContent='Stop' },
+  progplay:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); const p=find(d.id), el=$('pg-'+d.id); playSection(progChords(p,progKey(p,endKey(sec()))),null,el); if(playing) b.textContent='Stop' },
   progedit:d=>openPE(find(d.id)),pbopen:()=>{pb.open=!pb.open;render();if(pb.open)$('pbnum').focus()},pfst:d=>{pf.st=d.v;render()},pfmode:d=>{pf.mode=d.v;render()},
-  pesel:d=>{PE.i=+d.i;stop(true);drawPE();strum(PE.cs[PE.i])},peplay:(d,b)=>{ if(playing) return stop(true); playSection(PE.cs,null,document.querySelector('.pes')); b.textContent='Stop' },
+  pesel:d=>{PE.i=+d.i;stop(true);drawPE();strum(PE.cs[PE.i])},peplay:(d,b)=>{ if(playing&&b.textContent==='Stop') return stop(true); stop(true); playSection(PE.cs,null,document.querySelector('.pes')); if(playing) b.textContent='Stop' },
   peswap:d=>{ const c=PE.cs[PE.i], x=subs(c,PE.k,PE.cs[PE.i+1])[+d.n][0]; PE.cs[PE.i]={...voiced(x),...(c.beats?{beats:c.beats}:{})}; drawPE(); peHear() },peback:()=>{ PE.cs[PE.i]=clone(PE.was[PE.i]); drawPE(); peHear() },
   peadd:()=>{ const c=clone(PE.cs[PE.i]); PE.cs.splice(PE.i+1,0,c); PE.was.splice(PE.i+1,0,clone(c)); PE.i++; drawPE() },perm:()=>{ PE.cs.splice(PE.i,1); PE.was.splice(PE.i,1); PE.i=Math.min(PE.i,PE.cs.length-1); drawPE() },
   peuse:()=>{ const cs=PE.cs.map(c=>({...clone(c),id:uid()})), k=PE.k, n=PE.name; shut(); commit(()=>{ const s=sec(), e=endKey(s); if(kv(k)!==kv(e)){ if(!s.chords.length) s.key=k; else cs[0].key=k } s.chords.push(...cs) }); prefs.view='compose'; render(); toast(`${n} added to ${sec().name||'the section'}.`) },
   pesave:d=>{ const {cs,k,id,tag}=PE, name=$('pename').value.trim()||'My progression'; if(id&&!d.new) put('prog',{...items[id].data,name,num:cs.map(c=>romanFull(c,k)).join(' '),mode:k.mode,cs:snap(cs),key:{...k},tuning:clone(song.tuning||null)}); else saveProg(id?name+' copy':name,cs,k,tag); shut(); render(); toast('Saved to my progressions.') },
 };
-let dropAt=0;
+let dropAt=-1e4;
 // ---- My usage: counts of taps and time per screen, kept on this device and off until someone turns it on ----
 // [group, label, taps that count, 1 if it changes the song or path]. Only what is listed here is ever counted.
 const FEATS=[
@@ -1027,12 +1052,13 @@ const FEATS=[
 const FEAT=Object.fromEntries(FEATS.flatMap(f=>f.a.map(a=>[a,f]))), LIBN={mine:'My voicings',shapes:'Chord shapes',progs:'Progressions',find:'Chord finder',key:'Key finder'};
 let US=SOLO?ls.get('fs.usage',null):null, usSpan=7, usAsk=false, usLast=null, usUndo=0, usTouch=Date.now(), usAt=Date.now(), usGone=0, usWhere='', usT;
 if(!US||typeof US.d!=='object'||!US.d) US={on:false,d:{}};
+for(const k in US.d){ const d=US.d[k]; if(!d||typeof d!=='object') delete US.d[k]; else for(const x of ['c','t','u']) if(!d[x]||typeof d[x]!=='object') d[x]={} }
 const usDay=(t=Date.now())=>new Date(t).toLocaleDateString('en-CA'), usKeep=()=>{ clearTimeout(usT); usT=null; ls.set('fs.usage',US) }, usSoon=()=>{ usT??=setTimeout(usKeep,2000) };
 function usNow(){ const k=usDay(); if(!US.d[k]){ US.d[k]={c:{},t:{},u:{}}; for(const x of Object.keys(US.d).sort().slice(0,-90)) delete US.d[x] } return US.d[k] }
 const usAdd=(o,k,n=1)=>{ o[k]=(o[k]||0)+n; usSoon() };
 const usScreen=()=>prefs.view==='library'?prefs.lib==='maps'?'map:'+prefs.map:'lib:'+prefs.lib:prefs.view;
 const usName=k=>k==='compose'?'Compose':k==='perform'?'Perform':k.startsWith('map:')?MAPNAMES[k.slice(4)]:LIBN[k.slice(4)];
-function use(a){ if(!US.on) return; const f=FEAT[a]; if(!f) return; usAdd(usNow().c,f.id); usLast=f.c?{id:f.id,t:Date.now()}:null }
+function use(a){ if(!US.on) return; const f=Object.hasOwn(FEAT,a)&&FEAT[a]; if(!f) return; usAdd(usNow().c,f.id); usLast=f.c?{id:f.id,t:Date.now()}:null }
 // An undo within 20 seconds counts against the change it took back
 function undid(){ const t=Date.now(); if(!US.on||t-usUndo<100) return; usUndo=t; const d=usNow(); usAdd(d.c,'undo'); if(usLast&&t-usLast.t<20000) usAdd(d.u,usLast.id); usLast=null }
 // Time counts while the app is in front, up to 5 minutes after the last touch (15 in Perform, where hands are on the guitar)
@@ -1073,13 +1099,13 @@ function tileMenu(i){ const m=$('tmenu'), t=document.querySelector(`#grid .tile[
   const r=t.getBoundingClientRect(), w=m.offsetWidth, h=m.offsetHeight; m.style.left=Math.max(8,Math.min(innerWidth-w-8,r.left+r.width/2-w/2))+'px'; m.style.top=Math.max(8,Math.min(innerHeight-h-8,r.top+r.height/2-h/2))+'px'; m.firstChild.focus({preventScroll:true}) }
 addEventListener('pointerdown',e=>{ if(!$('tmenu').hidden&&!e.target.closest?.('#tmenu')){ $('tmenu').hidden=true; if(e.target.closest?.('#grid')) dropAt=performance.now() } },true);
 document.addEventListener('click',e=>{ if(performance.now()-dropAt<350){ e.preventDefault(); return }
-  const b=e.target.closest('[data-act]'); if(b?.dataset.act==='thmenu'&&pick) return pickEnd(+b.closest('.tile').dataset.i); if(b?.dataset.act==='pop') return popShape(b,b.dataset.s,+b.dataset.i); if(b&&!b.disabled) return acts[b.dataset.act](b.dataset,b);
+  const b=e.target.closest('[data-act]'); if(b?.dataset.act==='thmenu'&&pick) return pickEnd(+b.closest('.tile').dataset.i); if(b?.dataset.act==='pop') return popShape(b,b.dataset.s,+b.dataset.i); if(b&&!b.disabled) return Object.hasOwn(acts,b.dataset.act)&&acts[b.dataset.act](b.dataset,b);
   const t=e.target.closest('#grid .tile'); if(t&&pick) return pickEnd(+t.dataset.i); if(t) e.target.closest('.grip')?tileMenu(+t.dataset.i):openTile(+t.dataset.i) });
 const openTile=i=>{ use('open'); edit('tile',sec().chords[i],{i}) };
 function removeTile(i){ use('rm'); const n=chordName(sec().chords[i]); commit(()=>sec().chords.splice(i,1)); toast(`${n} removed.`,'Undo',acts.undo) }
 function moveTile(a,b){ if(a!==b) use('move'); if(a!==b) commit(()=>{const s=sec().chords;s.splice(b,0,...s.splice(a,1)); const c=s[b], L=s[b-1]?.th, R=s[b+1]?.th; if(L&&L.i===R?.i) c.th={...L}; else if(c.th&&L?.i!==c.th.i&&R?.i!==c.th.i) delete c.th}); else render() }
 document.addEventListener('keydown',e=>{ if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('.mn,.ckn,.hc,.ckside')){ e.preventDefault(); const v=e.target.dataset.v, A=e.target.dataset.act; if(A==='mapnear'||A==='mapchip') return acts[A](e.target.dataset); if(A!=='mapgo'){ acts[A]({v}); return document.querySelector(`#map [data-act="${A}"][data-v="${v}"]`)?.focus() } mapGo(v); return document.querySelector(`#map [data-n="${v}"]`)?.focus() } if(e.key==='Escape') $('tmenu').hidden=true; const t=e.target.closest?.('#grid .tile');
-  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'&&!/INPUT|TEXTAREA/.test(e.target.tagName)&&!E){ e.preventDefault(); return e.shiftKey?acts.redo():acts.undo() }
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'&&!/INPUT|TEXTAREA/.test(e.target.tagName)&&!E){ e.preventDefault(); if(e.shiftKey) return acts.redo(); if(undo.length) undid(); return acts.undo() }
   if(!t) return; const i=+t.dataset.i;
   if(e.key==='Enter'||e.key===' '){ e.preventDefault(); openTile(i) } else if(e.key==='Delete'||e.key==='Backspace') removeTile(i);
   else if(e.altKey&&/^Arrow/.test(e.key)){ e.preventDefault(); const j=Math.max(0,Math.min(sec().chords.length-1,i+({ArrowLeft:-1,ArrowRight:1,ArrowUp:-4,ArrowDown:4})[e.key])); moveTile(i,j); document.querySelector(`#grid .tile[data-i="${j}"]`)?.focus() } });
@@ -1108,11 +1134,19 @@ document.addEventListener('change',e=>{ const t=e.target,v=t.value;
   else if(t.id==='tempo') t.value=song.tempo; else if(t.id==='ewin'){ E.base=+v; drawEditor() } else if(t.id==='fbase'){ F.base=+v; drawFind() } else if(t.id==='kr'){ K.r=v } else if(t.id==='kt'){ K.t=v } else if(t.id==='ksrc'){ stop(true); if(v==='own') K.src='own'; else kLoad(v); render(); if(v==='own') $('ktext').focus() } else if(t.id==='mcol'){ mp.mcol=v===''?null:+v; mp.mv=null; stop(true); render() } else if(t.id==='msec'){ mp.msec=v; mp.mode=null; render() } else if(['cpr','cpt','cqr','cqt'].includes(t.id)){ if(!v) return; const cp=t.id[1]==='p', o=cp?mp.cur:mp.cmp, x=nearShape(uns(t.id[2]==='r'?v:o.root,t.id[2]==='t'?v:o?.type||'maj'),mp.cur); if(cp) mapTap(x); else { mp.cmp=x; mp.mv=null; stop(true); render(); ckPair([mp.cur,x]) } } else if(t.id==='mtrace'){ if(v) traceMap(v) } else if(t.id==='ltype'){ prefs.lt=v; render() } else if(t.id==='pbmode'){ pb.mode=v; render() }
   else if(t.id==='eroot') setName(v,E.c.type,E.c.bass,!E.touched); else if(t.id==='etype') setName(E.c.root,v,E.c.bass,!E.touched); else if(t.id==='ebass') setName(E.c.root,E.c.type,v,!E.touched);
   else if(t.id==='ekey'){ if(v) E.c.key=vk(v); else delete E.c.key; drawEditor() } else if(t.id==='esave') E.saveLib=t.checked;
-  else if(t.id==='restore'){ const f=t.files[0]; t.value=''; f?.text().then(async x=>{ const d=JSON.parse(x), one=bringOne; bringOne=false; if(d.app==='chord-composer-song') return bringSheet(d); if(d.app!=='fingerstyle-songbook') throw 0; if(one) return toast('That’s a full backup, not one song. Use Restore a backup to add everything in it.'); let n=0, m=0; const aud=d.audio||{};
-      for(const [id,it] of Object.entries(d.items)) if(/^[\w-]+$/.test(id)&&valid(it)&&!it.deleted&&it.data.id===id&&(!items[id]||items[id].deleted||items[id].updated<it.updated)){
-        if(it.kind==='rec'){ const a=aud[id]; if(!a?.b64) continue; const bin=atob(a.b64), u=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); await keepAudio(id,new Blob([u],{type:String(a.type||'audio/mp4')})); put('rec',{...it.data,n:0,up:false}); m++ }
-        else { const fresh=!items[id]; put(it.kind,it.data); if(fresh) items[id].updated=it.updated||items[id].updated; n++ } }
-      keep(); if(items[song.id]&&!items[song.id].deleted) openSong(items[song.id].data); else if(song.draft) openLatest(); render(); shut(); sendAudio(); toast(`Restored ${n} item${n===1?'':'s'}${m?` and ${m} recording${m===1?'':'s'}`:''}.`) }).catch(()=>toast('That file isn’t a song or backup from this app.')) } });
+  else if(t.id==='restore'){ const f=t.files[0]; t.value=''; if(f) restoreFile(f) } });
+async function restoreFile(f){ const one=bringOne; bringOne=false; let d;
+  if(f.size>MAXIN) return toast('That file is too big to open here.');
+  try{ d=JSON.parse(await f.text()); if(d?.app==='chord-composer-song') return bringSheet(d); if(d?.app!=='fingerstyle-songbook'||!d.items||typeof d.items!=='object') throw 0 }catch{ return toast('That file isn’t a song or backup from this app.') }
+  if(one) return toast('That’s a full backup, not one song. Use Restore a backup to add everything in it.');
+  let n=0, m=0, bad=0; const aud=d.audio&&typeof d.audio==='object'?d.audio:{}, now=Date.now();
+  // One damaged song or recording is skipped and counted; the rest still come in
+  for(const [id,it] of Object.entries(d.items)){ if(!it||typeof it!=='object'||it.deleted) continue; const at=num(it.updated,0,now,0), old=okId(id)?items[id]:null; if(old&&!old.deleted&&old.updated>=at) continue;
+    try{ const x=cleanItem(it.kind,it.data,id);
+      if(it.kind==='rec'){ if(!Object.hasOwn(aud,id)) throw Error('audio'); await keepAudio(id,readAudio(aud[id],x.type)); put('rec',{...x,n:0,up:false}); m++ }
+      else { const fresh=!items[id]; put(it.kind,x); if(fresh) items[id].updated=at||items[id].updated; n++ } }catch{ bad++ } }
+  keep(); if(items[song.id]&&!items[song.id].deleted) openSong(items[song.id].data); else if(song.draft) openLatest(); render(); shut(); sendAudio();
+  toast(`Restored ${plural(n,'item')}${m?` and ${plural(m,'recording')}`:''}.${bad?` ${bad} couldn’t be read and ${bad===1?'was':'were'} skipped.`:''}`) }
 
 // ---- Dragging tiles: hold a tile, or pull its corner grip ----
 $('grid').addEventListener('pointerdown',e=>{ const t=e.target.closest('.tile'); if(!t||e.button||drag||pick) return;
@@ -1137,7 +1171,7 @@ function endDrag(cancel){ if(!drag) return; clearTimeout(drag.timer); const d=dr
 addEventListener('pointerup',e=>{ if(drag&&e.pointerId===drag.id) endDrag() }); addEventListener('pointercancel',e=>{ if(drag&&e.pointerId===drag.id) endDrag(true) });
 document.addEventListener('touchmove',e=>{ if(drag?.on||drag?.quick) e.preventDefault() },{passive:false}); $('grid').addEventListener('contextmenu',e=>{ e.preventDefault(); const t=e.target.closest('.tile'); if(t&&!drag&&performance.now()-dropAt>600) tileMenu(+t.dataset.i) });
 // Press and hold a section name for its menu
-let hold=null; const secMenu=i=>{ if(i!==prefs.sec){ prefs.sec=i; stop(); render() } secSheet() };
+let hold=null; addEventListener('pointerdown',()=>{ if(hold?.fired){ dropAt=-1e4; hold=null } },true); const secMenu=i=>{ if(i!==prefs.sec){ prefs.sec=i; stop(); render() } secSheet() };
 $('secs').addEventListener('pointerdown',e=>{ const b=e.target.closest('button'); if(!b||e.button) return; hold={id:e.pointerId,x:e.clientX,y:e.clientY}; hold.t=setTimeout(()=>{ hold.fired=true; dropAt=performance.now()+6e4; secMenu(+b.dataset.i) },450) });
 addEventListener('pointermove',e=>{ if(hold&&!hold.fired&&e.pointerId===hold.id&&Math.hypot(e.clientX-hold.x,e.clientY-hold.y)>9){ clearTimeout(hold.t); hold=null } });
 for(const n of ['pointerup','pointercancel']) addEventListener(n,e=>{ if(hold&&e.pointerId===hold.id){ clearTimeout(hold.t); if(hold.fired) dropAt=performance.now(); hold=null } });
@@ -1154,7 +1188,7 @@ function pluck(st,fret,t,v=.3){ if(fret<0) return; const s=ac.createBufferSource
   ring[st]?.gain.setTargetAtTime(0,t,.012); ring[st]=g; voices.push(s); s.onended=()=>{const i=voices.indexOf(s);if(i>=0)voices.splice(i,1)} }
 function strum(c){ if(!audio()) return; hush(); const t=ac.currentTime+.08; let p=c.frets, k=0; p.forEach((f,s)=>{ if(f>=0) pluck(s,f,t+.055*k++) });
   (c.moves||[]).forEach((m,i)=>{ const f=stepFrets(c,m); f.forEach((x,s)=>{ if(x!==p[s]) pluck(s,x,t+.9+i*.6,.34) }); p=f }) }
-function hush(){ for(const v of [...voices]) try{v.stop()}catch{} ring={} }
+function hush(){ for(const v of voices.splice(0)) try{v.stop()}catch{} ring={} }
 // One bar: a steady eighth-note pattern on the held shape, with each move sounding when it lands
 function bar(c,whole){
   const mt=chordMeter(c,whole), per=whole.len*2;
@@ -1165,18 +1199,18 @@ function bar(c,whole){
     for(const s of pat[j%per%pat.length]) if(s!=null&&!ev.some(e=>e[1]===s&&Math.abs(e[0]-j/2)<.3)) ev.push([j/2,s,f[s],j%2?.2:.27]) }
   return ev.sort((a,b)=>a[0]-b[0]);
 }
-function playSection(cs=sec().chords,off=0,el=null){ if(!audio()) return; stop(); hush(); const mt=meter(song.time), b=60/song.tempo/mt.pulse, t0=ac.currentTime+.15, from=[]; cs.reduce((t,c)=>(from.push(t),t+chordMeter(c,mt).len),0); playing={i:-1};
+function playSection(cs=sec().chords,off=0,el=null){ if(!audio()) return; stop(); hush(); const mt=meter(song.time), b=60/(song.tempo>0?song.tempo:84)/mt.pulse, t0=ac.currentTime+.15, from=[]; cs.reduce((t,c)=>(from.push(t),t+chordMeter(c,mt).len),0); playing={i:-1};
   const tick=()=>{ if(!playing) return; const i=++playing.i; if(i>=cs.length) return stop(true); const at=t0+from[i]*b;
     for(const [t,st,f,v] of bar(cs[i],mt)) pluck(st,f,Math.max(ac.currentTime,at+t*b),v);
     document.querySelectorAll('.now').forEach(x=>x.classList.remove('now')); const at1=off==null?el?.querySelectorAll('.pc')[i]:document.querySelector(`#grid .tile[data-i="${i+off}"]`); at1?.classList.add('now'); at1?.scrollIntoView({block:'nearest'}); el?.at?.(i);
-    playing.t=setTimeout(tick,Math.max(0,(at+chordMeter(cs[i],mt).len*b-.08-ac.currentTime)*1000)) }; tick(); if($('play')) $('play').textContent='Stop' }
+    playing.t=setTimeout(tick,Math.max(0,(at+chordMeter(cs[i],mt).len*b-.08-ac.currentTime)*1000)) }; tick(); if(playing&&$('play')) $('play').textContent='Stop' }
 function stop(draw){ if(!playing) return; document.querySelectorAll('.pl').forEach(b=>b.textContent=b.dataset.t||'Play'); document.querySelectorAll('.pc.now,.mn.now,.ckmini.now').forEach(x=>x.classList.remove('now')); clearTimeout(playing.t); playing=null; hush(); mapBack(); document.querySelectorAll('.tile.now').forEach(x=>x.classList.remove('now')); if($('play')) $('play').textContent='Play' }
 
 // ---- Recordings: metadata syncs like songs; the sound is kept on this device and, in pieces, in the private store ----
 const recsOf=id=>list('rec').filter(x=>x.song===id).sort((a,b)=>b.at-a.at);
 const PIECE=240000, MAXSEC=600, MAXFILE=12e6, ROOM=65e6, mem=new Map(), have=new Set();
 let rec=null, askDel=null, sending=false, sendT, nowPlaying=null, recNote='';
-const clock=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+const clock=v=>{ const s=Math.max(0,+v||0); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` };
 const idb=(mode,fn)=>new Promise((ok,no)=>{ const o=indexedDB.open('chord-composer',1); o.onupgradeneeded=()=>o.result.createObjectStore('audio'); o.onerror=()=>no(o.error);
   o.onsuccess=()=>{ const d=o.result, t=d.transaction('audio',mode), q=fn(t.objectStore('audio')); t.oncomplete=()=>{ d.close(); ok(q?.result) }; t.onerror=t.onabort=()=>{ d.close(); no(t.error) } } });
 async function keepAudio(id,blob){ mem.set(id,blob); try{ const buf=await blob.arrayBuffer(); await idb('readwrite',s=>s.put({buf,type:blob.type},id)) }catch{} }
@@ -1191,13 +1225,15 @@ async function sendAudio(){ if(!audioAt||!confirmed||sending) return; sending=tr
       const cur=items[d.id]; if(cur&&!cur.deleted) put('rec',{...cur.data,n,up:true}); else for(let i=0;i<n;i++) await audioAt(d.id).doc('p'+i).delete(); refreshRecs() }
     catch(e){ again=true; if(e?.code==='quota_exceeded'){ recNote='Online storage is full. Newer recordings are on this device only until you delete some.'; refreshRecs(); again=false; break } } }
   sending=false; clearTimeout(sendT); if(again) sendT=setTimeout(sendAudio,20000) }
-async function dropRec(id){ const d=items[id]?.data; if(!d) return; if(nowPlaying?.id===id) nowPlaying=null; del(id); mem.delete(id); try{ await idb('readwrite',s=>s.delete(id)) }catch{} if(audioAt) for(let i=0;i<(d.n||0);i++) try{ await audioAt(id).doc('p'+i).delete() }catch{} }
+async function dropRec(id){ const d=items[id]?.data; if(!d) return; if(nowPlaying?.id===id){ if(nowPlaying.url) URL.revokeObjectURL(nowPlaying.url); nowPlaying=null } del(id); mem.delete(id); try{ await idb('readwrite',s=>s.delete(id)) }catch{} if(audioAt) for(let i=0;i<(d.n||0);i++) try{ await audioAt(id).doc('p'+i).delete() }catch{} }
 // A deleted song can be undone for a while, so its recordings go a day later
 function tidyAudio(){ for(const d of list('rec')){ const s=items[d.song]; if(s?.deleted&&Date.now()-s.updated>864e5) dropRec(d.id) } }
 async function addRec(blob,dur,name){ const id=uid(); if(song.draft) store();
   const n=recsOf(song.id).length+1; await keepAudio(id,blob); put('rec',{id,song:song.id,name:name||`Take ${n}`,at:Date.now(),dur,type:blob.type,size:blob.size,sec:'',n:0,up:false}); render(); sendAudio(); return id }
 
-async function startRec(){ if(rec) return; recNote='';
+let recAsk=false;
+async function startRec(){ if(rec||recAsk) return; recAsk=true; try{ await openMic() }finally{ recAsk=false } }
+async function openMic(){ recNote='';
   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder) return micOff();
   stop(true); hush(); $('sheet').querySelectorAll('audio').forEach(a=>a.pause()); let stream;
   try{ stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}) }catch(e){ return micOff(e) }
@@ -1207,8 +1243,8 @@ async function startRec(){ if(rec) return; recNote='';
   m.ondataavailable=e=>{ if(e.data?.size) parts.push(e.data) };
   m.onstop=async()=>{ const r=rec; rec=null; const dur=(performance.now()-r.t0)/1000; stream.getTracks().forEach(t=>t.stop()); cancelAnimationFrame(r.raf); r.src?.disconnect(); $('recbar').hidden=true;
     const b=new Blob(parts,{type:(m.mimeType||type||'audio/mp4').split(';')[0]}); if(!b.size||dur<.5) return toast('That recording was too short to keep.');
-    if(song.id!==r.songId){ const s=items[r.songId]; if(s&&!s.deleted) openSong(s.data) } await addRec(b,dur); recSheet() };
-  stream.getTracks().forEach(t=>t.onended=()=>stopRec()); m.start(1000);
+    if(song.id!==r.songId){ const s=items[r.songId]; if(s&&!s.deleted) openSong(s.data); else return toast('The song this recording was for has been deleted, so it wasn’t kept.') } await addRec(b,dur); recSheet() };
+  stream.getTracks().forEach(t=>t.onended=()=>stopRec()); try{ m.start(1000) }catch{ rec=null; stream.getTracks().forEach(t=>t.stop()); return micOff() }
   if($('sheet').open) shut(); $('recbar').hidden=false; let an=null,buf;
   try{ audio(); rec.src=ac.createMediaStreamSource(stream); an=ac.createAnalyser(); an.fftSize=512; buf=new Uint8Array(512); rec.src.connect(an) }catch{}
   const tick=()=>{ if(!rec) return; const t=(performance.now()-rec.t0)/1000; $('rectime').textContent=clock(t); if(an){ an.getByteTimeDomainData(buf); let p=0; for(const x of buf) p=Math.max(p,Math.abs(x-128)); $('reclevel').style.width=Math.min(100,p/1.1)+'%' } if(t>=MAXSEC) return stopRec(); rec.raf=requestAnimationFrame(tick) }; tick() }
@@ -1220,9 +1256,9 @@ async function addRecFile(f){ recNote=''; const ext=(f.name.split('.').pop()||''
   const b=new Blob([await f.arrayBuffer()],{type}), u=URL.createObjectURL(b), a=new Audio(), dur=await new Promise(ok=>{ a.onloadedmetadata=()=>ok(isFinite(a.duration)?a.duration:0); a.onerror=()=>ok(null); setTimeout(()=>ok(0),4000); a.preload='metadata'; a.src=u }); URL.revokeObjectURL(u);
   if(dur===null){ recNote='This device can’t play that file.'; return recSheet() } await addRec(b,dur,f.name.replace(/\.[^.]+$/,'')); recSheet() }
 async function playRec(id){ const d=items[id]?.data; if(!d) return; stop(true); hush(); recNote='';
-  try{ nowPlaying={id,loading:true}; recSheet(); const b=await getAudio(d); if(nowPlaying?.id!==id) return; nowPlaying={id,url:URL.createObjectURL(b)}; recSheet(); $('recaudio')?.play().catch(()=>{}) }
+  try{ if(nowPlaying?.url) URL.revokeObjectURL(nowPlaying.url); nowPlaying={id,loading:true}; recSheet(); const b=await getAudio(d); if(nowPlaying?.id!==id) return; nowPlaying={id,url:URL.createObjectURL(b)}; recSheet(); $('recaudio')?.play().catch(()=>{}) }
   catch(e){ nowPlaying=null; recNote=e.message==='pending'?'That recording is still uploading from the device you made it on. Open Chord Composer there to finish.':'That recording couldn’t be loaded. Check your connection and try again.'; recSheet() } }
-async function saveRec(id){ const d=items[id].data; try{ const b=await getAudio(d), ext={'audio/mp4':'m4a','audio/mpeg':'mp3','audio/webm':'webm'}[d.type]; if(!ext) return toast('This format can’t be saved from here.'); await dl.save({filename:`${(song.title||'Song')} ${d.name}`.replace(/[^\p{L}\p{N} ._-]/gu,'')+'.'+ext,data:b}) }catch(e){ if(e?.code!=='declined') toast('The recording couldn’t be saved.') } }
+async function saveRec(id){ const d=items[id]?.data; if(!d) return; try{ const b=await getAudio(d), ext={'audio/mp4':'m4a','audio/x-m4a':'m4a','audio/mpeg':'mp3','audio/mp3':'mp3','audio/webm':'webm','audio/wav':'wav','audio/x-wav':'wav','audio/wave':'wav','audio/vnd.wave':'wav','audio/aac':'aac','audio/x-aac':'aac','audio/ogg':'ogg','audio/flac':'flac','audio/x-flac':'flac'}[cleanType(b.type)||cleanType(d.type)]; if(!ext) return toast('This format can’t be saved from here.'); await dl.save({filename:`${(song.title||'Song')} ${d.name}`.replace(/[^\p{L}\p{N} ._-]/gu,'')+'.'+ext,data:b}) }catch(e){ if(e?.code!=='declined') toast('The recording couldn’t be saved.') } }
 function refreshRecs(){ $('sheet').querySelectorAll('[data-st]').forEach(e=>{ if(items[e.dataset.st]?.data?.up) e.hidden=true }); if($('sheet').open&&$('sheet').querySelector('.recs')&&!/INPUT|SELECT/.test(document.activeElement?.tagName)&&(!$('recaudio')||$('recaudio').paused)) recSheet() }
 function recSheet(){ const l=recsOf(song.id), used=list('rec').reduce((a,d)=>a+(d.size||0),0), old=$('recaudio'), pos=old&&nowPlaying?.url===old.src?[old.currentTime,!old.paused]:null;
   if(askDel&&!l.some(d=>d.id===askDel)) askDel=null;

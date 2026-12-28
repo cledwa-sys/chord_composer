@@ -8,6 +8,8 @@ const TUNINGS=[['std','Standard','EADGBE',STD],['dropd','Drop D','DADGBE',[38,45
 let TUNING=STD;
 const setTuning=t=>{TUNING=t?.notes||STD};
 const inTuning=(t,fn)=>{const old=TUNING;setTuning(t);try{return fn()}finally{TUNING=old}};
+// Names of the open strings, spelled the way the tuning is written (B♭ in Open G minor)
+const openNames=()=>{ for(const t of TUNINGS) if(t.notes.join()===TUNING.join()) for(const x of [t.name,t.sub]){ const l=x.match(/^(?:[A-G][♯♭]?){6}$/)&&x.match(/[A-G][♯♭]?/g); if(l) return l } return TUNING.map(m=>pretty(SHARP[m%12])) };
 const tuneKey=t=>(t?.notes||STD).join();
 const ROOTS=['C','C#','Db','D','D#','Eb','E','F','F#','Gb','G','G#','Ab','A','A#','Bb','B'];
 const MAJOR_KEYS=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
@@ -27,10 +29,10 @@ function spell(root,semis,deg){
 }
 const DEG_LETTER=[1,2,2,3,3,4,4,5,6,6,7,7];
 const cleanRoot=n=>ROOTS.includes(n)?n:(n.includes('b')?FLAT:SHARP)[pc(n)];
-const spellInKey=(p,key)=>{const s=mod(p-pc(key.root));return cleanRoot(spell(key.root,s,key.mode==='major'&&s===6?4:DEG_LETTER[s]))};
+const spellInKey=(p,key)=>{const s=mod(p-pc(key.root));return cleanRoot(spell(key.root,s,DEG_LETTER[s]))};
 // Time signatures: len = bar length in quarter notes, beat = one counted beat in quarter notes
 const METERS=['2/4','3/4','4/4','5/4','6/8','7/8','9/8','12/8'];
-const meter=t=>{ const [n,d]=(t||'4/4').split('/').map(Number), comp=d===8&&n%3===0; return {n,d,comp,len:n*4/d,beat:4/d,pulse:comp?1.5:1} };
+const meter=t=>{ const [n,d]=(/^[1-9]\d?\/(2|4|8|16)$/.test(t)?t:'4/4').split('/').map(Number), comp=d===8&&n%3===0; return {n,d,comp,len:n*4/d,beat:4/d,pulse:comp?1.5:1} };
 
 // id, suffix shown after the root, label, quality (M m d a), tones "semitones:degree", tones that may be left out, roman suffix
 const TYPES=[
@@ -96,14 +98,15 @@ const romanFull=(c,key)=>numeral(c.root,c.type,key)+T[c.type].rom+bassTag(c);
 
 const UP={'':'maj','M':'maj','maj':'maj','°':'dim','o':'dim','dim':'dim','°7':'dim7','o7':'dim7','dim7':'dim7','ø':'m7b5','ø7':'m7b5','m7b5':'m7b5','+':'aug','aug':'aug','+7':'7#5','M7':'maj7','Δ':'maj7','Δ7':'maj7','6/9':'69'};
 const LOW={'':'m','m':'m','7':'m7','m7':'m7','9':'m9','m9':'m9','11':'m11','m11':'m11','6':'m6','m6':'m6','add9':'madd9','maj7':'mMaj7','M7':'mMaj7'};
-function parseNumeral(tok,key){
+function parseNumeral(tok,key,depth=0){
+  if(depth>4||tok.length>40) return null; const has=(o,k)=>Object.hasOwn(o,k);
   tok=tok.trim().replace(/♭/g,'b').replace(/♯/g,'#');
   let sec=tok.match(/^(.+)\/([b#]*(?:VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)[°oø]?)$/);
-  if(sec){ const t=parseNumeral(sec[2],key); return t&&parseNumeral(sec[1],{root:t.root,mode:'major'}) }
+  if(sec){ const t=parseNumeral(sec[2],key,depth+1); return t&&parseNumeral(sec[1],{root:t.root,mode:'major'},depth+1) }
   const m=tok.match(/^([b#]*)(VII|VI|IV|V|III|II|I|vii|vi|iv|v|iii|ii|i)(.*)$/); if(!m) return null;
   let [,acc,num,suf]=m, bass=null;
-  const bm=suf.match(/^(.*)\/([b#]?\d)$/); if(bm&&!(bm[2]==='9'&&bm[1]==='6')){ suf=bm[1]; bass=bm[2] }
-  const low=num===num.toLowerCase(), type=low&&LOW[suf]!==undefined?LOW[suf]:UP[suf]!==undefined?UP[suf]:(T[suf]?suf:null);
+  const bm=suf.match(/^(.*)\/([b#]?[1-79])$/); if(bm&&!(bm[2]==='9'&&bm[1]==='6')){ suf=bm[1]; bass=bm[2] }
+  const low=num===num.toLowerCase(), type=low&&has(LOW,suf)?LOW[suf]:has(UP,suf)?UP[suf]:has(T,suf)?suf:null;
   if(!type) return null;
   const d=['I','II','III','IV','V','VI','VII'].indexOf(num.toUpperCase());
   let s=(key.mode==='minor'?[0,2,3,5,7,8,10]:LP)[d];
@@ -148,12 +151,13 @@ function nameShape(frets,key){
     const iv=pcs.map(x=>mod(x-p)), extra=iv.filter(x=>!(x in t.deg)), miss=t.set.filter(x=>!iv.includes(x)&&!t.opt.includes(x));
     if(extra.length+miss.length!==1) continue;
     const root=spellInKey(p,key), n=extra.length?spell(root,extra[0],DEG_LETTER[extra[0]]):spell(root,miss[0],t.deg[miss[0]]), low=mod(bass-p);
-    // an extra note that is only in the bass is a slash chord
+    // an extra note that is the bass makes a slash chord
     const slash=extra.length&&extra[0]===low;
     out.push({score:(slash?0:extra.length?1.5:2.5)+t.opt.filter(x=>!iv.includes(x)).length*1.5+(p===bass?0:slash?0:2.5)+t.i*.1,root,type:t.id,bass:p===bass?'':cleanRoot(spell(root,low,t.deg[low]||DEG_LETTER[low])),
       note:slash?'':extra.length?`plus an added ${pretty(n)}`:`without its ${pretty(n)}`});
   }
-  return out.sort((a,b)=>a.score-b.score).slice(0,4);
+  // every note of a dim7 can be its root, so one name is enough
+  let dim=false; return out.sort((a,b)=>a.score-b.score).filter(o=>o.type!=='dim7'||!dim&&(dim=true)).slice(0,4);
 }
 const longName=c=>pretty(c.root)+' '+T[c.type].label.replace(/^[A-Z]/,x=>x.toLowerCase())+(c.bass?` with ${pretty(c.bass)} in the bass`:'');
 function fits(frets,c){
@@ -168,12 +172,12 @@ const noteNames=(frets,c)=>frets.map((f,i)=>{
 
 // ---- Moves: steps after the starting shape. d = {string: fret} that differ from the shape, g = fingers for those ----
 const stepFrets=(c,st)=>c.frets.map((f,i)=>st&&i in st.d?+st.d[i]:f);
-const stepFing=(c,st)=>c.fingers.map((g,i)=>st&&i in st.d?st.g[i]||'':g);
+const stepFing=(c,st)=>c.fingers.map((g,i)=>st&&i in st.d?st.g?.[i]||'':g);
 const movers=c=>[5,4,3,2,1,0].filter(s=>(c.moves||[]).some(m=>s in m.d&&+m.d[s]!==c.frets[s]));
 const shapeText=f=>f.some(x=>x>9)?f.map(x=>x<0?'x':x).join('-'):f.map(x=>x<0?'x':x).join('');
 const pathText=c=>[c.frets,...(c.moves||[]).map(m=>stepFrets(c,m))].map(shapeText).join(' > ');
 function parsePath(str){
-  const out=str.trim().split(/\s*(?:>|→|,)\s*/).filter(Boolean).map(t=>{ const p=/[-\s.]/.test(t)?t.split(/[-\s.]+/):[...t]; if(p.length!==6||!p.every(x=>/^(x|\d{1,2})$/i.test(x))) return null; const f=p.map(x=>/x/i.test(x)?-1:+x); return f.some(x=>x>NECK)?null:f });
+  const out=str.trim().split(/\s*(?:>|→|,)\s*/).map(t=>t.replace(/^[-\s.]+|[-\s.]+$/g,'')).filter(Boolean).map(t=>{ const p=/[-\s.]/.test(t)?t.split(/[-\s.]+/):[...t]; if(p.length!==6||!p.every(x=>/^(x|\d{1,2})$/i.test(x))) return null; const f=p.map(x=>/x/i.test(x)?-1:+x); return f.some(x=>x>NECK)?null:f });
   return out.length&&out.every(Boolean)?out:null;
 }
 // A finger for a note added to a shape: a neighbour's finger on the same fret, else the highest free one
@@ -183,11 +187,11 @@ function freeFinger(c,st,s,f){
   return ['4','3','2','1'].find(x=>!fg.some((g,i)=>i!==s&&g===x&&fr[i]>0))||'';
 }
 // Change every moved note by an amount per string, dropping what leaves the neck
-const shiftMoves=(moves,by)=>(moves||[]).map(m=>{ const d={},g={}; for(const s in m.d){ const f=+m.d[s], n=f<0?f:f+by(+s); if(f<0||(n>=0&&n<=NECK)){ d[s]=n; g[s]=n>0?m.g[s]||'':'' } } return {...m,d,g} });
+const shiftMoves=(moves,by)=>(moves||[]).map(m=>{ const d={},g={}; for(const s in m.d){ const f=+m.d[s], n=f<0?f:f+by(+s); if(f<0||(n>=0&&n<=NECK)){ d[s]=n; g[s]=n>0?m.g?.[s]||'':'' } } return {...m,d,g} });
 // Chord length is counted in the song's beats (c.beats); without one a chord lasts a full bar
-const beatsOf=(c,mt)=>c.beats||mt.n;
+const beatsOf=(c,mt)=>c.beats>0&&c.beats<=1000?c.beats:mt.n;
 const chordMeter=(c,mt)=>({...mt,n:beatsOf(c,mt),len:beatsOf(c,mt)*mt.beat});
-const half=x=>x%1?(Math.floor(x)||'')+'½':String(x);
+const half=x=>{ const w=Math.floor(x), f={.25:'¼',.5:'½',.75:'¾'}[x-w]; return f?(w||'')+f:String(Math.round(x*100)/100) };
 const lenText=(b,mt)=>b%mt.n===0?`${b/mt.n} bar${b>mt.n?'s':''}`:`${half(b)} beat${b>1?'s':''}`;
 // Lay chords into bars. A chord that crosses a bar line continues in the next bar with cont set.
 function toBars(chords,mt){
@@ -196,7 +200,8 @@ function toBars(chords,mt){
   return {bars,left};
 }
 // When each step lands, in quarter notes from the start of the bar
-function stepTimes(c,mt=meter()){ const n=(c.moves||[]).length; let p=0; return (c.moves||[]).map((m,i)=>p=Math.min(mt.len-.1,Math.max(p+.1,m.at&&+m.at<mt.n+1?(m.at-1)*mt.beat:mt.len*(i+1)/(n+1)))) }
+// A move set to beat 1 lands with the chord. Moves on the same beat follow each other closely.
+function stepTimes(c,mt=meter()){ const n=(c.moves||[]).length; let p=-.1; return (c.moves||[]).map((m,i)=>p=Math.min(mt.len-.1,Math.max(p+.1,+m.at>=1&&+m.at<mt.n+1?(m.at-1)*mt.beat:mt.len*(i+1)/(n+1)))) }
 
 // ---- Fingerings ----
 function autoFinger(fr){
@@ -236,13 +241,13 @@ const MOVABLE=[
 ['maj',2,'xx0232','xx1243'],['m',2,'xx0231','xx1342'],['dim7',2,'xx0101','xx1324'],['maj7',2,'xx0222','xx1333'],['m7',2,'xx0211','xx1422'],['7',2,'xx0212','xx1324'],
 ].map(([type,s,f,g])=>({type,s,frets:digits(f),fingers:fing(g)}));
 
-const TUNED={'38,45,50,55,59,64':'D 000232 000132|Dm 000231 000231|D7 000212 000213|Dmaj7 000222 000111|Dsus4 000233 000134|Dsus2 000230 000130|D5 000xxx 000xxx|Em 222000 111000|E 222100 234100|F 333211 333211|G 5x0003 3x0001|G5 5x0033 3x0011',
+const TUNED={'38,45,50,55,59,64':'D 000232 000132|Dm 000231 000231|D7 000212 000213|Dmaj7 000222 000111|Dsus4 000233 000134|Dsus2 000230 000130|D5 000xxx 000xxx|Em 222000 111000|E 222100 234100|F 303211 304211|F xx3211 xx3211|F 333211 333211|G 5x0003 3x0001|G5 5x0033 3x0011',
 '38,45,50,55,57,62':'D5 000200 000100|Dsus4 000000 000000|D 004200 003100|Dm 003200 002100'};
 const TUNED_SHAPES=Object.fromEntries(Object.entries(TUNED).map(([k,v])=>[k,v.split('|').map(x=>{const [n,f,g]=x.split(' ');return {...parseName(n),frets:digits(f),fingers:fing(g)}})]));
 const shapeKey=s=>s.frets.join();
 const shapeCache=new Map();
 function shapesFor(c){
-  const root=pc(c.root), bass=c.bass?pc(c.bass):root, id=root+c.type+bass+TUNING; if(shapeCache.has(id)) return shapeCache.get(id);
+  const root=pc(c.root), bass=c.bass?pc(c.bass):root, id=[root,c.type,bass,TUNING].join('|'); if(shapeCache.has(id)) return shapeCache.get(id);
   const out=[], seen=new Set(), add=(frets,fingers)=>{ if(TUNING!==STD&&!fits(frets,c)) return; const k=frets.join(); if(!seen.has(k)){ seen.add(k); out.push({frets,fingers}) } };
   for(const s of TUNED_SHAPES[TUNING.join()]||[]) if(pc(s.root)===root&&s.type===c.type&&bass===root) add(s.frets,s.fingers);
   const own=out.length;
@@ -300,28 +305,57 @@ function reshape(c,up=0,was=TUNING){
   return {frets:n.frets,fingers:n.fingers,moves:n.moves};
 }
 
+// Moves that found no place on the neck are counted here, so the page can say so
+const lostMoves={n:0,in:[]}, lose=(c,n)=>{ lostMoves.n+=n; lostMoves.in.push(chordName(c)); return c }, moveNotes=l=>l.reduce((n,m)=>n+Object.keys(m.d).length,0);
+// Which of a chord's moves can be played on another shape x, sounding the same notes (shifted by `up`)?
+// Each moving string's notes are placed on a string of x that starts on the same note. `was` is the tuning the old frets were written in.
+function hostMoves(c,x,up=0,was=TUNING){
+  if(!up&&was===TUNING&&x.frets.join()===c.frets.join()) return {moves:JSON.parse(JSON.stringify(c.moves)),lost:0,under:false};
+  const mv=movers(c), on=x.frets.filter(f=>f>0), hi=Math.max(0,...on), lo=on.length?Math.min(...on):1, to=[]; let lost=0, under=false;
+  const tune=mv.map(s=>[c.frets[s],...c.moves.map(m=>stepFrets(c,m)[s])].map(f=>f<0?null:was[s]+f+up));
+  tune.forEach((t,k)=>{ const ok=s=>!to.includes(s)&&(t[0]==null?s===mv[k]&&x.frets[s]<0:x.frets[s]>=0&&TUNING[s]+x.frets[s]===t[0])&&t.every(n=>n==null||n===TUNING[s]||n>TUNING[s]&&n-TUNING[s]<=NECK&&(x.frets[s]===c.frets[s]&&s===mv[k]&&!up||n-TUNING[s]>=hi-4&&n-TUNING[s]<=lo+4));
+    const s=[mv[k],0,1,2,3,4,5].find(ok)??-1; to.push(s); if(s<0) lost++; else if(t.some(n=>n!=null&&n>TUNING[s]&&n-TUNING[s]<lo)) under=true });
+  const n={...x,fingers:[...x.fingers]}, moves=c.moves.map(m=>{ const d={}, st={...m,d,g:{}}; to.forEach((s,k)=>{ if(s<0) return; const p=tune[k][c.moves.indexOf(m)+1], f=p==null?-1:p-TUNING[s]; if(f!==x.frets[s]) d[s]=f }); for(const s in d) st.g[s]=s==mv[to.indexOf(+s)]&&m.g?.[s]&&x.frets[s]===c.frets[s]?m.g[s]:freeFinger(n,st,+s,d[s]); return st });
+  return {moves:lost<mv.length?moves:null,lost,under};
+}
+// When a moved note falls off the end of the neck, find a nearby shape that plays the same tune on another string
+function rehome(c,nc,up){
+  const low=Math.min(...c.frets.filter(f=>f>0))+up; let best=null;
+  for(const [i,x] of shapesFor(nc).entries()){
+    const on=x.frets.filter(f=>f>0); if(Math.max(0,...on)>14) continue;
+    const h=hostMoves(c,x,up); if(h.lost||!h.moves) continue;
+    const m=i*.15+Math.abs((on.length?Math.min(...on):1)-low)*.5+(h.under?3:0); // reaching behind the hand comes last
+    if(!best||m<best.m) best={m,x,h};
+  }
+  return best&&{...nc,frets:[...best.x.frets],fingers:[...best.x.fingers],moves:best.h.moves};
+}
+// How many moved notes leave the neck when string s shifts by by(s)
+const offNeck=(c,by)=>(c.moves||[]).reduce((n,m)=>n+Object.keys(m.d).filter(s=>{ const f=+m.d[s], x=f+by(+s); return f>=0&&(x<0||x>NECK) }).length,0);
+
 // Move a chord by semitones. Closed shapes slide; shapes with open strings get a fresh shape.
 function transposeChord(c,semis,key){
-  const nc={...c,root:spellInKey(mod(pc(c.root)+semis),key),bass:c.bass?spellInKey(mod(pc(c.bass)+semis),key):'',custom:''};
+  const nc={...c,root:spellInKey(mod(pc(c.root)+semis),key),bass:c.bass?spellInKey(mod(pc(c.bass)+semis),key):'',custom:'',fingers:[...c.fingers]};
   const on=c.frets.filter(f=>f>0);
   if(on.length&&!c.frets.includes(0)){
     let d=mod(semis); const lo=Math.min(...on), hi=Math.max(...on);
     if(hi+d>(hi>=12?20:14)||(d>6&&lo+d-12>=1)) d-=12;
-    if(lo+d>=1){ nc.frets=c.frets.map(f=>f<0?f:f+d); if(c.moves) nc.moves=shiftMoves(c.moves,()=>d); return nc }
+    if(lo+d>=1){ nc.frets=c.frets.map(f=>f<0?f:f+d); if(!c.moves) return nc; nc.moves=shiftMoves(c.moves,()=>d); const n=moveNotes(c.moves)-moveNotes(nc.moves); return n?rehome(c,nc,d)||lose(nc,n):nc }
   }
   const up=mod(semis)>6?mod(semis)-12:mod(semis);
-  return {...nc,...reshape(nc,up)};
+  const x={...nc,...reshape(nc,up)}, n=movers(c).filter(s=>c.moves.some(m=>+m.d[s]>=0&&+m.d[s]+up<0)).length;
+  return n?rehome(c,nc,up)||lose(x,n):x;
 }
 
 // ---- Chord diagram (strings run down, frets run across) ----
 function windowFor(frets,rows=4){
-  const on=frets.filter(f=>f>0), max=Math.max(0,...on), min=on.length?Math.min(...on):1;
+  const on=frets.filter(f=>f>0&&f<=NECK), max=Math.max(0,...on), min=on.length?Math.min(...on):1;
   return max<=rows?{base:1,rows}:{base:min,rows:Math.max(rows,max-min+1)};
 }
+const glyph=x=>/^[1-4T]$/.test(x)?x:'';
 const SX=20, SG=16, TOP=26, FH=19;
 const rowsOf=c=>windowFor([...c.frets,...(c.moves||[]).flatMap(m=>Object.values(m.d).map(Number))]).rows;
 function diagram(c,o={}){
-  const rings=o.rings||(o.base?[]:(c.moves||[]).flatMap(m=>Object.entries(m.d).map(([s,f])=>({s:+s,f:+f,g:m.g[s]}))).filter(x=>x.f>0&&x.f!==c.frets[x.s]));
+  const rings=o.rings||(o.base?[]:(c.moves||[]).flatMap(m=>Object.entries(m.d).map(([s,f])=>({s:+s,f:+f,g:m.g?.[s]}))).filter(x=>x.f>0&&x.f!==c.frets[x.s]));
   const w=o.base?{base:o.base,rows:o.rows}:windowFor([...c.frets,...rings.map(x=>x.f)]), fh=o.base||w.rows<5?FH:w.rows===5?17:14.8, H=TOP+w.rows*fh, x=s=>SX+s*SG, y=f=>TOP+(f-w.base+.5)*fh;
   const names=noteNames(c.frets,c), g=[];
   for(let f=0;f<=w.rows;f++) g.push(`<path class="fret" d="M${SX} ${TOP+f*fh}H${SX+5*SG}"/>`);
@@ -331,20 +365,20 @@ function diagram(c,o={}){
   else if(w.base>1) g.push(`<text class="fnum" x="6.5" y="${TOP+fh/2+3.5}">${w.base}</text>`);
   const bars={};
   c.frets.forEach((f,s)=>{ if(f>0&&c.fingers[s]) (bars[c.fingers[s]+'@'+f]??=[]).push(s) });
-  for(const k in bars) if(bars[k].length>1){ const f=+k.split('@')[1], a=bars[k][0], z=bars[k].at(-1);
+  for(const k in bars) if(bars[k].length>1){ const f=+k.split('@')[1], a=bars[k][0], z=bars[k].at(-1); if(f<w.base||f>=w.base+w.rows) continue;
     g.push(`<rect class="bar" x="${x(a)-7}" y="${y(f)-7}" width="${(z-a)*SG+14}" height="14" rx="7"/>`) }
-  const seen=new Set(), opens=new Set(); for(const q of rings) if(!seen.has(q.s+'.'+q.f)&&q.f>=w.base&&q.f<w.base+w.rows){ seen.add(q.s+'.'+q.f); g.push(`<circle class="ring" cx="${x(q.s)}" cy="${y(q.f)}" r="7.2"/><text class="rfin" x="${x(q.s)}" y="${y(q.f)+3.6}">${q.g||''}</text>`) }
+  const seen=new Set(), opens=new Set(); for(const q of rings) if(!seen.has(q.s+'.'+q.f)&&q.f>=w.base&&q.f<w.base+w.rows){ seen.add(q.s+'.'+q.f); g.push(`<circle class="ring" cx="${x(q.s)}" cy="${y(q.f)}" r="7.2"/><text class="rfin" x="${x(q.s)}" y="${y(q.f)+3.6}">${glyph(q.g)}</text>`) }
   // a fretted string that a move lets ring open
   if(!o.rings&&!o.base) for(let q=0;q<6;q++) if(c.frets[q]!==0&&(c.moves||[]).some(m=>q in m.d&&+m.d[q]===0)) opens.add(q);
   for(const q of opens) g.push(`<circle class="ring" cx="${x(q)}" cy="${TOP-12}" r="7.2"/><text class="rfin" x="${x(q)}" y="${TOP-8.4}">0</text>`);
-  if(o.open) TUNING.forEach((m,s)=>g.push(`<text class="tun" x="${x(s)}" y="7">${pretty(SHARP[m%12])}</text>`));
+  if(o.open) openNames().forEach((n,s)=>g.push(`<text class="tun" x="${x(s)}" y="7">${n}</text>`));
   c.frets.forEach((f,s)=>{ const hot=o.hot?.includes(s)?' hot':'';
     if(f===0) g.push(`<text class="open${hot}" x="${x(s)}" y="${TOP-8}">0</text>`);
     else if(f<0) opens.has(s)||g.push(`<text class="mute${hot}" x="${x(s)}" y="${TOP-8}">x</text>`);
-    else if(f>=w.base&&f<w.base+w.rows) g.push(`<circle class="dot${hot}" cx="${x(s)}" cy="${y(f)}" r="7.2"/><text class="fin" x="${x(s)}" y="${y(f)+3.6}">${c.fingers[s]||''}</text>`);
+    else if(f>=w.base&&f<w.base+w.rows) g.push(`<circle class="dot${hot}" cx="${x(s)}" cy="${y(f)}" r="7.2"/><text class="fin" x="${x(s)}" y="${y(f)+3.6}">${glyph(c.fingers[s])}</text>`);
     if(f>=0) g.push(`<text class="note${hot}" x="${x(s)}" y="${H+12}">${pretty(names[s])}</text>`);
   });
-  return `<svg class="dg" viewBox="0 0 114 ${H+17}" ${o.attr||''} role="img" aria-label="${o.label||'Chord diagram'}">${g.join('')}</svg>`;
+  return `<svg class="dg" viewBox="0 0 114 ${H+17}" ${o.attr||''} role="img" aria-label="${String(o.label||'Chord diagram').replace(/[&<>"']/g,c=>`&#${c.charCodeAt(0)};`)}">${g.join('')}</svg>`;
 }
 
 const PROGS=[
@@ -358,4 +392,4 @@ const PROGS=[
 ['Minor two-five-one','iiø7 V7 i','minor','Jazz'],['Minor line cliché','i imaj7 i7 i6','minor','Fingerstyle, film'],['Dorian vamp','i7 IV7','minor','Funk, modal jazz'],['Minor circle','iv7 VII7 IIImaj7 VImaj7 iiø7 V7 i','minor','Jazz standards'],
 ['Minor climb','i III iv VI','minor','Folk rock'],['Aeolian return','i VI VII i','minor','Rock, film']
 ].map(([name,num,mode,tag],i)=>({id:'p'+i,name,num,mode,tag}));
-if(typeof module!=='undefined') module.exports={NECK,toBars,chordMeter,beatsOf,lenText,nameShape,longName,meter,METERS,OPEN,CURATED,MOVABLE,TYPES,T,ROOTS,PROGS,fits,shapesFor,bestShape,parseProg,parseNumeral,romanFull,romanShort,identify,chordName,pc,autoFinger,noteNames,transposeChord,diagram,STD,TUNINGS,TUNED_SHAPES,setTuning,inTuning,parsePath,pathText,freeFinger,stepFrets,stepTimes,shiftMoves,movers,midi,pretty,MAJOR_KEYS,MINOR_KEYS,DIATONIC,mod};
+if(typeof module!=='undefined') module.exports={NECK,toBars,chordMeter,beatsOf,lenText,nameShape,longName,meter,METERS,OPEN,CURATED,MOVABLE,TYPES,T,ROOTS,PROGS,fits,shapesFor,bestShape,parseProg,parseNumeral,romanFull,romanShort,identify,chordName,pc,autoFinger,noteNames,transposeChord,lostMoves,openNames,half,hostMoves,offNeck,stepFing,windowFor,diagram,STD,TUNINGS,TUNED_SHAPES,setTuning,inTuning,parsePath,pathText,freeFinger,stepFrets,stepTimes,shiftMoves,movers,midi,pretty,MAJOR_KEYS,MINOR_KEYS,DIATONIC,mod};
