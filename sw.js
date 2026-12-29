@@ -1,6 +1,6 @@
 // Keeps the whole app on the device so it opens without a connection.
 // FILES lists each file with its SHA-256, so an update is stored only when every file is the right one.
-const V='2026.12.28-76349', CACHE='chord-composer-'+V, FILES={"./": "41f130426a564c951a6085684a03ea641f12b8390476f64fc94c32bbc4ba5fec", "app.js": "4bdd85b33367a5e54fd6cfa86b7e4f7060ca9305249a4fd287d2049b44fc1516", "theory.js": "060e22f56f182b4445f9d56f1b543e0185f2c325b7574aa1130456053f4ae062", "figtree.woff2": "85d7f36bea5381fb9d47b8bf214dcac04a358c7f8676cb186cf0ecbc4ca3968f", "gabarito.woff2": "3f68614d6f0567cfe10c321e8b2bd93fb837b03ac84ca743c64bd0d8fdcc07b0"}, ROOT=new URL('./',self.location.href), at=f=>new URL(f,ROOT).href;
+const V='2026.12.29-94cc2', CACHE='chord-composer-'+V, FILES={"./": "4750d2ea4c5b23b2e1aef4c36be82193a0e964e0fe7f934096c2f6ccfb3c7b13", "app.js": "ffcb83c404297c697fdc3ea8e0245d043f7f37213ab38c200c75fce768cd1879", "theory.js": "d29271053a4353b700f5a65ab3c383429f8b954010ed4bcbab068d866b22e422", "figtree.woff2": "85d7f36bea5381fb9d47b8bf214dcac04a358c7f8676cb186cf0ecbc4ca3968f", "gabarito.woff2": "3f68614d6f0567cfe10c321e8b2bd93fb837b03ac84ca743c64bd0d8fdcc07b0"}, ROOT=new URL('./',self.location.href), at=f=>new URL(f,ROOT).href;
 const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
 async function get(f){
   const r=await fetch(at(f),{cache:'reload'}); if(!r.ok) throw Error(f);

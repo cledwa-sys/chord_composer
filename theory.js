@@ -68,6 +68,9 @@ const TYPES=[
 ['7b9','7b9','7 flat 9','M','0:1 1:2 4:3 7:5 10:7','7','7b9'],
 ['7#9','7#9','7 sharp 9','M','0:1 3:2 4:3 7:5 10:7','7','7#9'],
 ['5','5','Power chord (5)','M','0:1 7:5','','5'],
+['add11','add11','Add 11','M','0:1 4:3 5:4 7:5','7','add11'],
+['add#11','add#11','Add sharp 11','M','0:1 4:3 6:4 7:5','7','add#11'],
+['madd11','m(add11)','Minor add 11','m','0:1 3:3 5:4 7:5','7','add11'],
 ].map(([id,suf,label,q,t,opt,rom],i)=>({id,suf,label,q,rom,i,deg:Object.fromEntries(t.split(' ').map(x=>x.split(':').map(Number))),
   opt:opt?opt.split(' ').map(Number):[]}));
 const T=Object.fromEntries(TYPES.map(t=>[t.id,t]));
